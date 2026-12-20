@@ -14,7 +14,7 @@
 | Монитор | 2560×1440, 320 Hz |
 | Сборка | `release`, LTO fat, codegen-units=1 |
 | Окно | 400×400, системный заголовок, always-on-top |
-| Сцена | реальный `OverlayApp`, вкладка Profiles |
+| Сцена | реальный UI настроек (`cdo_app::App`), вкладка Profiles |
 | Режим `idle` | без принудительных перерисовок, event-driven |
 | Режим `stress60` | принудительный repaint, frame cap 60 Hz |
 | Present mode | wgpu: `AutoNoVsync`; glow: vsync off |
@@ -22,7 +22,8 @@
 ## Методика
 
 - Отдельный бинарник: `crates/cdo-bench/src/main.rs`.
-- Запускается реальный UI (`OverlayApp`), а не синтетическая сцена.
+- Запускается реальный UI настроек (`cdo_app::App` поверх `cdo_ui::SettingsUi`),
+  а не синтетическая сцена.
 - Прогрев: 4 с. Измерение: 12 с. Интервал сэмплов: 200 мс (59–60 сэмплов).
 - CPU: `GetProcessTimes`, user+kernel, среднее и пик за окно, **% одного ядра**
   (16 потоков в системе; 100% = одно полностью занятое ядро).

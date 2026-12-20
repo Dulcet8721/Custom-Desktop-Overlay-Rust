@@ -764,10 +764,6 @@ impl SettingsUi {
     }
 
     /// Re-apply the current theme to `ctx`.
-    pub fn apply_theme_from_orchestrator(&self, ctx: &egui::Context) {
-        self.apply_theme(ctx);
-    }
-
     /// Profile id of the open process picker, if any.
     pub fn process_picker_profile(&self) -> Option<ProfileId> {
         self.process_picker.as_ref().map(|picker| picker.profile_id)

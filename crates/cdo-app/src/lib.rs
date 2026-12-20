@@ -1,5 +1,6 @@
-//! Portable application orchestration: startup, renderer fallback and
-//! composition of the settings UI over the safe [`cdo_platform::Platform`].
+//! Portable application orchestration: startup, renderer fallback, the
+//! service event loop, logging/crash hook and composition of the settings UI
+//! over the safe [`cdo_platform::Platform`].
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

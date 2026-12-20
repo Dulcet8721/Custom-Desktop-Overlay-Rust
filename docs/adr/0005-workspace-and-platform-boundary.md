@@ -31,9 +31,10 @@ crates/
                         GIF/изображения, иконка, frame cap; без egui и ОС
   cdo-platform/         безопасные трейты, DTO, fake-реализация; без ОС и unsafe
   cdo-platform-windows/ Win32/COM-реализация cdo-platform; единственное место с unsafe
-  cdo-ui/               egui-представления, preview-cache и оболочка настроек;
+  cdo-ui/               egui-представления, состояние настроек, preview-cache;
                         зависит только от cdo-core/cdo-platform, без ОС и unsafe
-  cdo-app/              оркестрация запуска, выбор рендера и fallback; без ОС и unsafe
+  cdo-app/              оркестрация сервисов, event loop, запуск/fallback
+                        рендера, логирование и crash hook; без ОС и unsafe
   cdo/                  тонкий composition root: выбирает платформенный крейт по ОС
   cdo-bench/            отдельный benchmark-only бинарник (исключение из правил)
 ```
@@ -74,9 +75,9 @@ cdo-core + cdo-platform + cdo-ui <- cdo-app <- cdo
   основной продукт); его метрики изолированы в `crates/cdo-bench/src/metrics.rs`.
 
 Линты `clippy::undocumented_unsafe_blocks` и
-`clippy::multiple_unsafe_ops_per_block` включим после аудита существующих
-FFI-обёрток: сейчас часть блоков объединяет несколько вызовов Win32, их нужно
-раздробить на минимальные операции с отдельными `// SAFETY:`-комментариями.
+`clippy::multiple_unsafe_ops_per_block` включены в `cdo-platform-windows` и
+`cdo-bench`: каждый `unsafe`-блок содержит одну операцию и
+`// SAFETY:`-комментарий с инвариантами.
 
 ### 3. Сборка под разные ОС
 
@@ -91,44 +92,44 @@ FFI-обёрток: сейчас часть блоков объединяет н
 - Будущие платформенные крейты (`cdo-platform-macos`, `cdo-platform-linux`)
   подключаются target-таблицами и не требуют правок `cdo-core`/`cdo-ui`.
 
-### 4. Текущее состояние и остаток фазы 0
+### 4. Текущее состояние фазы 0
 
-Сделано в этом этапе:
+Фаза 0 завершена:
 
-- workspace и перенос модулей по крейтам;
-- `cdo-platform` с безопасными трейтами/DTO и `FakePlatform`;
-- `cdo-platform-windows` как единственный крейт с Win32 и `unsafe`;
-- `cdo-core` без egui/ОС/unsafe; `cdo-ui` и `cdo-app` без ОС/unsafe;
-- `cdo` — тонкий бинарник с target-зависимостью; имя бинарника
-  `custom-desktop-overlay` сохранено;
-- `cdo-bench` переведён на workspace-крейты;
-- сборка/тесты/clippy проходят в workspace-режиме.
-
-Остаётся в фазе 0:
-
-Сделано после первого разделения:
-
+- workspace и перенос модулей по крейтам; `cdo-platform` с безопасными
+  трейтами/DTO и `FakePlatform`; `cdo-platform-windows` как единственный
+  крейт с Win32 и `unsafe`; `cdo-core` без egui/ОС/unsafe; `cdo-ui`,
+  `cdo-app` и `cdo` без ОС/unsafe; `cdo` — тонкий бинарник с
+  target-зависимостью и прежним именем `custom-desktop-overlay`;
+  `cdo-bench` переведён на workspace-крейты;
 - `ui.rs` разбит на `crates/cdo-ui/src/ui/` и тематические модули
   (`profiles`, `profile_settings`, `hotkeys_tab`, `general`, `process`,
   `widgets`, `util`, `tests`);
+- оркестрация и платформенные сервисы (трей, хоткеи, overlay, watcher'ы,
+  single instance, диалоги, видимость окна, `eframe::App`) вынесены в
+  `cdo-app::App` (`crates/cdo-app/src/app.rs`); `cdo_ui::SettingsUi`
+  отвечает только за состояние представления и выставляет запросы
+  (`take_*`, `overlay_request`, `apply_foreground_process` и т.п.);
 - стабильные `ProfileId(u64)` и `MonitorId(String)` в `cdo-core::ids`;
   конфиг, правила переключения, `MonitorInfo`, активный/выбранный/fallback
   профили UI хранят ID, а не индексы; перестановка профилей больше не требует
   ручного ремапа индексов;
-- panic hook пишет `crash.log` рядом с exe (`crates/cdo-app/src/crash.rs`);
-- добавлен CI workflow (`.github/workflows/ci.yml`) с Windows job и
-  Linux-check переносимых крейтов.
-
-Остаётся в фазе 0:
-
-- вынести оркестрацию/сервисы из оболочки `OverlayApp` в `cdo-app`
-  (модули представлений уже разделены, но `OverlayApp` с сервисами пока
-  живёт в `cdo-ui`);
-- `thiserror` в библиотечных крейтах и `tracing` вместо части `eprintln!`;
-- `cargo deny`/audit в CI;
-- включить и пройти clippy-линты по `unsafe`-блокам;
-- `#![warn(missing_docs)]` и документация публичных API новых библиотечных
-  крейтов.
+- `thiserror`-ошибки в библиотечных крейтах (`config::ConfigError`,
+  `media::MediaError`, `CaptureShortcutError`, `AppInitError`);
+- логирование через `tracing`/`tracing-subscriber` в stderr; уровень
+  задаётся `CDO_LOG` (по умолчанию `debug` в debug-сборке и `info` в
+  release); panic hook пишет `crash.log` рядом с exe
+  (`crates/cdo-app/src/crash.rs`);
+- `#![warn(missing_docs)]` во всех библиотечных крейтах, публичные API
+  документированы;
+- включены `clippy::undocumented_unsafe_blocks` и
+  `clippy::multiple_unsafe_ops_per_block` (в `cdo-platform-windows` и
+  `cdo-bench`), все `unsafe`-блоки раздроблены на одну операцию с
+  `// SAFETY:`-комментариями;
+- CI (`.github/workflows/ci.yml`): Windows (`fmt`, `clippy -D warnings`,
+  тесты, сборка), Linux-check переносимых крейтов и job безопасности с
+  `cargo deny check` (`deny.toml`: advisories, лицензии, дубликаты,
+  источники) и `cargo audit`.
 
 ## Последствия
 
@@ -139,8 +140,10 @@ FFI-обёрток: сейчас часть блоков объединяет н
 - Бинарник каждой ОС содержит только нужный платформенный backend.
 - Появляется больше крейтов и явных границ; публичные API нужно поддерживать
   в актуальном состоянии.
-- Часть кода `OverlayApp` пока остаётся в `cdo-ui` до следующего шага
-  разбиения — это осознанный промежуточный этап, поведение не меняется.
+- `cdo-ui` и `cdo-app` разделены по ответственности: `SettingsUi` владеет
+  состоянием представления, `App` — сервисами, event loop и обработкой
+  запросов; новые сервисы добавляются в `cdo-app` через трейты
+  `cdo-platform`.
 
 ## Условия пересмотра
 

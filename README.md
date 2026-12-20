@@ -27,6 +27,11 @@ PNG/JPEG с фоновым декодированием превью и стат
 cargo run -p cdo --bin custom-desktop-overlay
 ```
 
+Логи пишутся в `stderr` через `tracing`; уровень задаётся переменной
+`CDO_LOG` (`error`, `warn`, `info`, `debug`, `trace`). В debug-сборке по
+умолчанию `debug`, в release — `info`. Паника записывается в `crash.log`
+рядом с exe (с backtrace в debug-сборке или при `RUST_BACKTRACE`).
+
 ## Структура
 
 Проект — Cargo workspace из независимых крейтов (подробнее:
@@ -40,13 +45,13 @@ cargo run -p cdo --bin custom-desktop-overlay
 - `crates/cdo-platform-windows` — единственный крейт с Win32/COM и `unsafe`
   (мониторы, оверлей, хоткеи, трей, single instance, процессы). Публичный API
   безопасный.
-- `crates/cdo-ui` — переносимые egui-представления и preview-cache; работает
-  только через трейты `cdo-platform`, без ОС и `unsafe`. Представления
-  разделены на модули `ui/{mod,profiles,profile_settings,hotkeys_tab,general,
-  process,widgets,util,tests}.rs`; оркестрация `OverlayApp` пока остаётся
-  здесь и будет вынесена в `cdo-app` следующим шагом.
-- `crates/cdo-app` — оркестрация запуска, выбор рендера и fallback; без ОС и
-  `unsafe`.
+- `crates/cdo-ui` — переносимые egui-представления, состояние окна настроек и
+  preview-cache; без ОС и `unsafe`. Представления разделены на модули
+  `ui/{mod,profiles,profile_settings,hotkeys_tab,general,process,widgets,
+  util,tests}.rs`; `SettingsUi` отдаёт запросы наружу (`overlay_request`,
+  `take_pending_*` и т.п.).
+- `crates/cdo-app` — оркестрация сервисов и event loop (`App`), выбор рендера
+  и fallback, логирование и crash hook; без ОС и `unsafe`.
 - `crates/cdo` — тонкий composition root: подключает платформенный крейт по
   ОС (`cdo-platform-windows` на Windows) и собирает бинарник
   `custom-desktop-overlay`.

@@ -35,15 +35,16 @@ overlay/settings, next profile, quit, профильные), **трей** (ик�
 (второй запуск показывает настройки первого) и **переключение профилей по
 процессу** (событийный `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` без
 таймерного опроса и debounce, реальное время в пикере процессов, fallback
-только для привязанных к процессу активных профилей). Начата **фаза 0**:
+только для привязанных к процессу активных профилей). **Фаза 0 завершена**:
 workspace разделён на `cdo-core` / `cdo-platform` / `cdo-platform-windows` /
 `cdo-ui` / `cdo-app` / `cdo` / `cdo-bench`, Win32 и `unsafe` изолированы в
 `cdo-platform-windows`, остальные крейты используют безопасные трейты и
-`#![forbid(unsafe_code)]` (ADR 0005). Это примерно **85 %** итогового
-пользовательского функционала; в фазе 0 ещё остаются вынос оркестрации из
-`OverlayApp` (модули представлений уже выделены), `thiserror`/`tracing`,
-`cargo deny`/audit в CI и unsafe-линты; стабильные ID, модули `ui`, panic hook
-и CI-каркас уже сделаны.
+`#![forbid(unsafe_code)]` (ADR 0005); оркестрация и сервисы вынесены в
+`cdo-app`, введены `thiserror`/`tracing`, стабильные `ProfileId`/`MonitorId`,
+panic hook, `missing_docs`, строгие clippy-линты по `unsafe`, CI с Windows,
+Linux-check и `cargo deny`/`cargo audit`. Это примерно **85 %** итогового
+пользовательского функционала; осталось в основном hardening (фаза 7) и
+доводка рендера/производительности.
 
 Осталось перенести/сделать (оценка — доля оставшейся работы):
 
@@ -58,15 +59,15 @@ workspace разделён на `cdo-core` / `cdo-platform` / `cdo-platform-wind
 
 ### Рекомендуемый порядок дальнейших шагов
 
-1. **Фаза 0** (в работе): workspace-разделение на `cdo-core` /
+1. **Фаза 0** (завершена): workspace-разделение на `cdo-core` /
    `cdo-platform` / `cdo-platform-windows` / `cdo-ui` / `cdo-app` / тонкий
    `cdo`, трейт платформы и fake-реализация, `forbid(unsafe_code)` вне
-   платформенного крейта — сделано (ADR 0005). Осталось: вынести
-   оркестрацию/сервисы из `OverlayApp` в `cdo-app` (модули представлений
-   `ui/{profiles,profile_settings,hotkeys_tab,general,process,widgets,util}`
-   уже выделены; стабильные `ProfileId`/`MonitorId`, panic hook и
-   Linux-check в CI уже сделаны), `thiserror`/`tracing`, `cargo deny`/audit
-   и включение unsafe-линтов. Поведение UI не меняется.
+   платформенного крейта (ADR 0005); оркестрация/сервисы вынесены в
+   `cdo-app::App`, модули представлений `ui/{profiles,profile_settings,
+   hotkeys_tab,general,process,widgets,util}` выделены; стабильные
+   `ProfileId`/`MonitorId`, `thiserror`/`tracing`, panic hook,
+   `missing_docs`, clippy-линты по `unsafe` и `cargo deny`/`cargo audit`
+   в CI сделаны. Поведение UI не менялось.
 2. **GIF** — базово готово (см. фазу 5); доводка памяти — вместе с hardening.
 3. **Hardening и паритет** (фаза 7): soak-тесты, сон/пробуждение, hotplug,
    per-user/portable-конфиг, бенчмарки оверлея/GIF, финальные бюджеты,
@@ -89,28 +90,23 @@ workspace разделён на `cdo-core` / `cdo-platform` / `cdo-platform-wind
 - **Hover-попап превью** как в старой версии: решить, нужен ли отдельный
   попап при наведении на строку; сейчас его роль выполняют миниатюры и
   крупное превью в Profile Settings.
-- **Архитектурный долг (фаза 0, частично закрыт):** workspace, платформенный
-  трейт + fake и изоляция unsafe сделаны (ADR 0005); `cdo-core` больше не
-  смешивает декодирование и egui-кэш (`media.rs` и `preview_cache.rs`).
-  Сделано: `ui.rs` разбит на `ui/mod.rs` и тематические модули
-  (`profiles`, `profile_settings`, `hotkeys_tab`, `general`, `process`,
-  `widgets`, `util`, `tests`); введены `ProfileId`/`MonitorId`, активный,
-  выбранный и fallback профили UI хранятся по ID, перестановка больше не
-  ремапит индексы. Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
-  `cdo-app`.
 
 ## Фаза 0. Инженерный фундамент
 
-**Статус:** в работе. Сделано: workspace-разделение на `cdo-core`,
+**Статус:** завершена. Сделано: workspace-разделение на `cdo-core`,
 `cdo-platform`, `cdo-platform-windows`, `cdo-ui`, `cdo-app`, `cdo` и
 `cdo-bench`; безопасные трейты/DTO и `FakePlatform`; перенос всех Win32/COM-
 модулей и `unsafe` в `cdo-platform-windows`; `#![forbid(unsafe_code)]` в
 остальных крейтах; target-зависимость платформенного крейта в тонком `cdo`
-(ADR 0005); `ui` разбит на тематические модули; стабильные
-`ProfileId`/`MonitorId`; panic hook с `crash.log`; каркас CI (Windows +
-Linux-check). Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
-`cdo-app`, `thiserror`/`tracing`, `cargo deny`/audit и включение
-clippy-линтов по `unsafe`-блокам.
+(ADR 0005); `ui` разбит на тематические модули; оркестрация/сервисы и
+event loop вынесены в `cdo-app::App` (`crates/cdo-app/src/app.rs`), а
+`cdo_ui::SettingsUi` содержит только состояние представления и запросы;
+стабильные `ProfileId`/`MonitorId`; `thiserror`-ошибки в библиотечных
+крейтах и `tracing`-логи (`CDO_LOG`); panic hook с `crash.log`;
+`#![warn(missing_docs)]` и документация публичных API; включены и пройдены
+clippy-линты `undocumented_unsafe_blocks`/`multiple_unsafe_ops_per_block`
+(блоки раздроблены на одну операцию с `// SAFETY:`); CI (Windows +
+Linux-check) и job безопасности с `cargo deny`/`cargo audit` (`deny.toml`).
 
 **Результат:** workspace и правила, при которых дальнейший код нельзя случайно
 сделать непереносимым или небезопасным. Поведение UI не меняется.
@@ -132,7 +128,8 @@ clippy-линтов по `unsafe`-блокам.
 
 - `cargo fmt --check`, `clippy -D warnings`, `cargo test --workspace` — зелёные.
 - Переносимые крейты собираются под Linux-таргет.
-- `cargo geiger`: unsafe только в `cdo-platform-windows`.
+- `cargo geiger`: unsafe только в `cdo-platform-windows` (и документированное
+  исключение `cdo-bench`).
 - Текущие сценарии UI работают как раньше.
 
 Риск: большой механический рефакторинг. Смягчение — без изменения поведения,
@@ -422,13 +419,13 @@ vsync/refresh; они не обязаны менять рендер самого
 
 ## Следующий шаг
 
-Фазы 1–6 (включая GIF в оверлее, превью, глобальные хоткеи, трей с иконкой
-из старого проекта и нативным тёмным/светлым меню, single instance и
-переключение профилей по процессу) сделаны. Следующий шаг — hardening и
-паритет (фаза 7: soak-тесты, сон/пробуждение, hotplug/DPI-доводка,
-per-user/portable, бенчмарки и бюджеты). Архитектурный долг (фаза 0:
-workspace-разделение) — по возможности перед этим. Подробности — в
-«Рекомендуемом порядке дальнейших шагов» выше.
+Фазы 0–6 (инженерный фундамент, включая GIF в оверлее, превью, глобальные
+хоткеи, трей с иконкой из старого проекта и нативным тёмным/светлым меню,
+single instance и переключение профилей по процессу) сделаны. Следующий
+шаг — свежее ревью архитектуры, замеры потребления ресурсов, затем hardening
+и паритет (фаза 7: soak-тесты, сон/пробуждение, hotplug/DPI-доводка,
+per-user/portable, бенчмарки и бюджеты). Подробности — в «Рекомендуемом
+порядке дальнейших шагов» выше.
 
 ## Что осознанно не делаем
 
