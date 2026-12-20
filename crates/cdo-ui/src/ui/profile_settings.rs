@@ -159,7 +159,7 @@ impl SettingsUi {
         // Animated GIF preview: only advanced while this tab is drawn; the
         // repaint request below schedules exactly the next frame boundary.
         let animated = if previews_enabled
-            && self.animate_gif_previews
+            && self.animate_previews
             && let Some(path) = image_path.as_deref()
         {
             self.previews.animation_texture(path)

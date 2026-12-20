@@ -170,7 +170,7 @@ pub struct GeneralConfig {
     /// Master switch for previews in the profile list and Profile Settings.
     pub previews: bool,
     /// Animate GIF and WebP previews in Profile Settings (child of `previews`).
-    pub animate_gif_previews: bool,
+    pub animate_previews: bool,
 }
 
 impl Default for AppConfig {
@@ -254,7 +254,7 @@ impl Default for GeneralConfig {
             fallback_mode: "hide_overlay".to_owned(),
             fallback_profile: None,
             previews: true,
-            animate_gif_previews: true,
+            animate_previews: true,
         }
     }
 }
@@ -492,8 +492,8 @@ pub fn format_config(config: &AppConfig) -> String {
     key_bool(&mut out, "previews", config.general.previews);
     key_bool(
         &mut out,
-        "animate_gif_previews",
-        config.general.animate_gif_previews,
+        "animate_previews",
+        config.general.animate_previews,
     );
 
     out

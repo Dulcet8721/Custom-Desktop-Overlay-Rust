@@ -238,7 +238,7 @@ pub struct SettingsUi {
     /// Duplicate process-binding rejection, keyed by target profile id.
     process_binding_error: Option<(ProfileId, String)>,
     previews_enabled: bool,
-    animate_gif_previews: bool,
+    animate_previews: bool,
     hotkey_registration_errors: HashMap<i32, String>,
     hotkey_capture: Option<HotkeySlot>,
     hotkey_capture_error: Option<String>,
@@ -446,7 +446,7 @@ impl SettingsUi {
             process_picker: None,
             process_binding_error: None,
             previews_enabled: config.general.previews,
-            animate_gif_previews: config.general.animate_gif_previews,
+            animate_previews: config.general.animate_previews,
             hotkey_registration_errors: HashMap::new(),
             hotkey_capture: None,
             hotkey_capture_error: None,
@@ -710,7 +710,7 @@ impl SettingsUi {
                 fallback_mode: self.fallback_mode.config_value().to_owned(),
                 fallback_profile,
                 previews: self.previews_enabled,
-                animate_gif_previews: self.animate_gif_previews,
+                animate_previews: self.animate_previews,
             },
         }
     }

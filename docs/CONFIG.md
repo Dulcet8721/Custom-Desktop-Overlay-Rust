@@ -229,7 +229,7 @@ auto_switch_profiles = true
 fallback_mode = "hide_overlay" # hide_overlay | do_nothing | show_profile
 fallback_profile = 1         # ID профиля, только для show_profile
 previews = true              # превью в списке профилей и Profile Settings
-animate_gif_previews = true  # анимация GIF/WebP в превью Profile Settings
+animate_previews = true  # анимация GIF/WebP в превью Profile Settings
 ```
 
 - `theme` — `dark` или `light`; от темы зависит и тёмная/светлая тема
@@ -265,7 +265,7 @@ animate_gif_previews = true  # анимация GIF/WebP в превью Profile
 - `previews = false` отключает превью целиком: кэш текстур и кадров анимации
   очищается, декодирование не запускается, в списке и Profile Settings
   показывается заглушка «Preview off» / «Previews disabled»; чекбокс
-  `animate_gif_previews` в UI при этом заблокирован.
+  `animate_previews` в UI при этом заблокирован.
 - Превью загружаются лениво (только видимые строки списка и выбранный профиль
   в Profile Settings) и кэшируются максимум на 10 записей (LRU); при
   вытеснении текстуры и кадры освобождаются. Анимация GIF/WebP в превью идёт
