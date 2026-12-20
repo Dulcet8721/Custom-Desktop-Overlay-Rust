@@ -70,16 +70,6 @@ impl ImageInfo {
         };
         Some(format!("{seconds:.1} s · {fps:.1} fps"))
     }
-
-    /// Single-line metadata summary shown in the UI.
-    pub fn metadata_label(&self) -> String {
-        let mut label = self.static_label();
-        if let Some(animation) = self.animation_label() {
-            label.push_str(" · ");
-            label.push_str(&animation);
-        }
-        label
-    }
 }
 
 /// Decoded preview image scaled to fit the preview limit.
