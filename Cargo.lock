@@ -618,6 +618,7 @@ name = "cdo-platform"
 version = "0.1.0"
 dependencies = [
  "cdo-core",
+ "raw-window-handle",
 ]
 
 [[package]]
@@ -628,6 +629,7 @@ dependencies = [
  "cdo-platform",
  "eframe",
  "image",
+ "raw-window-handle",
  "rfd",
  "windows",
  "windows-sys 0.61.2",
@@ -640,6 +642,7 @@ dependencies = [
  "cdo-core",
  "cdo-platform",
  "eframe",
+ "raw-window-handle",
 ]
 
 [[package]]

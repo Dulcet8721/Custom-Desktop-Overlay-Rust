@@ -8,6 +8,7 @@ use egui::{
     Align, Color32, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2,
     vec2,
 };
+use raw_window_handle::HasWindowHandle;
 
 use cdo_core::config::{self, AppConfig, ProfileConfig};
 use cdo_core::frame_cap::FrameCap;
@@ -17,8 +18,8 @@ use cdo_core::media;
 use cdo_core::profile_switch::{self, FallbackMode, SwitchAction, SwitchProfile};
 use cdo_platform::{
     HotkeyBinding, HotkeyEvent, HotkeyService, InstanceEvent, InstanceListener, MonitorInfo,
-    MonitorWatcher, OverlayRequest, OverlayService, PlatformHandle, ProcessChoice, ProcessEvent,
-    ProcessWatcher, TrayEvent, TrayService, WindowWatcher,
+    MonitorWatcher, NativeWindowHandle, OverlayRequest, OverlayService, PlatformHandle,
+    ProcessChoice, ProcessEvent, ProcessWatcher, TrayEvent, TrayService, WindowWatcher,
 };
 
 use crate::preview_cache::{PreviewCache, PreviewEntry};
@@ -199,6 +200,9 @@ pub struct OverlayApp {
     monitors: Vec<MonitorInfo>,
     monitor_watcher: Option<Box<dyn MonitorWatcher>>,
     platform: PlatformHandle,
+    /// Native window handle used to keep the window hidden during
+    /// hidden-in-tray startup until the user first shows it.
+    window_handle: Option<NativeWindowHandle>,
     previews: PreviewCache,
     image_notice: Option<(u64, String)>,
     profiles_scroll_override: Option<f32>,
@@ -259,6 +263,31 @@ pub struct OverlayApp {
     window_position: Option<(i32, i32)>,
 }
 
+/// Apply a resolved focus-change action to the active profile and visibility,
+/// returning the newly activated profile index when switching occurred.
+fn apply_switch_action(
+    action: SwitchAction,
+    profiles: &[Profile],
+    active_profile: &mut Option<usize>,
+    hide_overlay: &mut bool,
+) -> Option<usize> {
+    match action {
+        SwitchAction::None => None,
+        SwitchAction::HideOverlay => {
+            *hide_overlay = true;
+            None
+        }
+        SwitchAction::Activate { profile_id } => {
+            let index = profiles
+                .iter()
+                .position(|profile| profile.id == profile_id)?;
+            *active_profile = Some(index);
+            *hide_overlay = false;
+            Some(index)
+        }
+    }
+}
+
 impl OverlayApp {
     #[allow(dead_code)] // Used by the benchmark binary, not by main.rs.
     pub fn new(
@@ -316,6 +345,11 @@ impl OverlayApp {
         cc.egui_ctx.all_styles_mut(shared_style);
 
         eprintln!("renderer: {renderer}");
+
+        let window_handle = cc
+            .window_handle()
+            .ok()
+            .map(|handle| NativeWindowHandle::new(handle.as_raw()));
 
         let monitors = platform.list_monitors();
         eprintln!("monitors: {} detected", monitors.len());
@@ -437,10 +471,49 @@ impl OverlayApp {
             );
         }
 
-        let active_profile = config
+        let mut active_profile = config
             .profiles
             .active
             .and_then(|id| profiles.iter().position(|profile| profile.id == id));
+        let fallback_profile = config
+            .general
+            .fallback_profile
+            .and_then(|id| profiles.iter().position(|profile| profile.id == id))
+            .or_else(|| (!profiles.is_empty()).then_some(0));
+        let fallback_mode = FallbackMode::from_config(&config.general.fallback_mode);
+        // Resolve the current foreground process once before the first overlay
+        // request. Otherwise a process-bound active profile with a
+        // `hide_overlay` fallback would flash on screen at startup until the
+        // first foreground event arrives. This is a single initial read, not
+        // polling: later changes come from the event-driven watcher.
+        let mut hide_overlay = false;
+        if enable_overlay
+            && config.general.auto_switch_profiles
+            && let Some(exe) = platform.foreground_process()
+        {
+            let switch_profiles: Vec<SwitchProfile> = profiles
+                .iter()
+                .map(|profile| SwitchProfile {
+                    id: profile.id,
+                    process: profile.process.clone(),
+                })
+                .collect();
+            let active_profile_id = active_profile
+                .and_then(|index| profiles.get(index))
+                .map(|profile| profile.id);
+            let fallback_profile_id = fallback_profile
+                .and_then(|index| profiles.get(index))
+                .map(|profile| profile.id);
+            let action = profile_switch::resolve_switch(
+                true,
+                Some(exe.as_str()),
+                active_profile_id,
+                &switch_profiles,
+                fallback_mode,
+                fallback_profile_id,
+            );
+            apply_switch_action(action, &profiles, &mut active_profile, &mut hide_overlay);
+        }
         // With no active profile yet, the first profile is only highlighted so
         // Profile Settings stays reachable; it does not become active until
         // the user activates it explicitly.
@@ -449,11 +522,6 @@ impl OverlayApp {
             .and_then(|index| profiles.get(index))
             .map(|profile| profile.monitor)
             .unwrap_or(0);
-        let fallback_profile = config
-            .general
-            .fallback_profile
-            .and_then(|id| profiles.iter().position(|profile| profile.id == id))
-            .or_else(|| (!profiles.is_empty()).then_some(0));
 
         let overlay = if enable_overlay {
             let overlay = platform.start_overlay();
@@ -516,9 +584,14 @@ impl OverlayApp {
         // become inaccessible.
         let start_hidden = enable_overlay && (hotkey_service.is_some() || tray_service.is_some());
         if start_hidden {
-            // eframe briefly shows the window after the first painted frame
-            // (its anti-white-flash path); hide it again in that same frame so
-            // a normal launch stays in the tray from the start.
+            // eframe unconditionally calls `set_visible(true)` after painting
+            // the first frame; ask the platform to keep that frame invisible
+            // and hide the window again in the same frame, so a normal launch
+            // stays in the tray from the start. The hide is released on the
+            // first explicit show.
+            if let Some(handle) = window_handle {
+                platform.hide_window_before_first_frame(handle);
+            }
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         } else {
@@ -533,15 +606,16 @@ impl OverlayApp {
             active_profile,
             selected_profile,
             monitor_selection,
-            hide_overlay: false,
+            hide_overlay,
             auto_switch_profiles: config.general.auto_switch_profiles,
-            fallback_mode: FallbackMode::from_config(&config.general.fallback_mode),
+            fallback_mode,
             fallback_profile,
             global_hotkeys,
             profile_hotkeys,
             monitors,
             monitor_watcher,
             platform,
+            window_handle,
             previews,
             image_notice: None,
             profiles_scroll_override: None,
@@ -949,28 +1023,21 @@ impl OverlayApp {
             .fallback_profile
             .and_then(|index| self.profiles.get(index))
             .map(|profile| profile.id);
-        match profile_switch::resolve_switch(
+        let action = profile_switch::resolve_switch(
             self.auto_switch_profiles,
             Some(exe),
             active_profile_id,
             &profiles,
             self.fallback_mode,
             fallback_profile_id,
+        );
+        if let Some(index) = apply_switch_action(
+            action,
+            &self.profiles,
+            &mut self.active_profile,
+            &mut self.hide_overlay,
         ) {
-            SwitchAction::None => {}
-            SwitchAction::HideOverlay => {
-                self.hide_overlay = true;
-            }
-            SwitchAction::Activate { profile_id } => {
-                if let Some(index) = self
-                    .profiles
-                    .iter()
-                    .position(|profile| profile.id == profile_id)
-                {
-                    self.set_active_profile(index);
-                    self.hide_overlay = false;
-                }
-            }
+            self.select_profile(index);
         }
     }
 
@@ -1361,8 +1428,12 @@ impl OverlayApp {
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {
-        // Showing and focusing also covers the "visible but in the background"
-        // case, like the old Win32 implementation.
+        // Release the platform hide applied before the first frame, then show
+        // and focus the window (also covers the "visible but in the
+        // background" case, like the old implementation).
+        if let Some(handle) = self.window_handle {
+            self.platform.release_hidden_window(handle);
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
@@ -5156,5 +5227,63 @@ mod tests {
             (CaptureInput::None, 1),
             "secondary button on the capture field is ignored here (cleared in logic)"
         );
+    }
+
+    #[test]
+    fn startup_resolves_process_fallback_before_first_overlay_request() {
+        let make_app = |foreground: &str| {
+            let config_path = std::env::temp_dir().join(format!(
+                "cdo-ui-startup-{}-{}.toml",
+                std::process::id(),
+                foreground
+            ));
+            let mut config = AppConfig::first_run();
+            config.profiles.active = Some(1);
+            config.profiles.profiles.push(ProfileConfig {
+                id: 1,
+                name: "Game".to_owned(),
+                image: None,
+                process: Some("game.exe".to_owned()),
+                monitor: None,
+                offset_x: 0,
+                offset_y: 0,
+                scale: 1.0,
+            });
+            config.general.auto_switch_profiles = true;
+            config.general.fallback_mode = "hide_overlay".to_owned();
+            let platform: PlatformHandle = std::sync::Arc::new(
+                cdo_platform::FakePlatform::with_foreground_process(foreground),
+            );
+            let ctx = egui::Context::default();
+            let cc = eframe::CreationContext::_new_kittest(ctx);
+            let app = OverlayApp::new_with_config(
+                &cc,
+                "test".to_owned(),
+                FrameCap::new(None),
+                platform,
+                config,
+                config_path.clone(),
+                None,
+            );
+            (app, config_path)
+        };
+
+        let (app, path) = make_app("other.exe");
+        assert!(
+            app.hide_overlay,
+            "non-matching foreground must hide overlay at startup"
+        );
+        assert_eq!(app.active_profile, Some(0));
+        drop(app);
+        let _ = std::fs::remove_file(path);
+
+        let (app, path) = make_app("game.exe");
+        assert!(
+            !app.hide_overlay,
+            "matching foreground must keep overlay visible"
+        );
+        assert_eq!(app.active_profile, Some(0));
+        drop(app);
+        let _ = std::fs::remove_file(path);
     }
 }

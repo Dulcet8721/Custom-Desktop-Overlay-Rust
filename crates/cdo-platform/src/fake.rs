@@ -16,12 +16,22 @@ use crate::{
 pub struct FakePlatform {
     /// Number of error dialogs shown, for assertions in tests.
     pub errors: AtomicUsize,
+    /// Optional executable name returned by [`Platform::foreground_process`].
+    pub foreground: Option<String>,
 }
 
 impl FakePlatform {
     /// Create a fresh fake platform.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Fake platform whose initial foreground process is `exe`.
+    pub fn with_foreground_process(exe: impl Into<String>) -> Self {
+        Self {
+            errors: AtomicUsize::new(0),
+            foreground: Some(exe.into()),
+        }
     }
 
     /// Arc-wrapped handle for the application constructor.
@@ -101,8 +111,16 @@ impl Platform for FakePlatform {
 
     fn reveal_in_file_manager(&self, _path: &Path) {}
 
-    fn glow_renderer_name(&self, _gl_context: &(dyn Any + 'static)) -> Option<String> {
+    fn hide_window_before_first_frame(&self, _window: crate::NativeWindowHandle) {}
+
+    fn release_hidden_window(&self, _window: crate::NativeWindowHandle) {}
+
+    fn opengl_renderer_name(&self, _gl_context: &(dyn Any + 'static)) -> Option<String> {
         None
+    }
+
+    fn foreground_process(&self) -> Option<String> {
+        self.foreground.clone()
     }
 
     fn list_monitors(&self) -> Vec<MonitorInfo> {

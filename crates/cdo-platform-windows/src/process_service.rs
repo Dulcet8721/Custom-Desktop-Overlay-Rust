@@ -90,6 +90,19 @@ impl WindowWatcher {
     }
 }
 
+/// Lower-case executable name of the current foreground window, ignoring
+/// this process itself.
+pub fn foreground_process() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::foreground_process_name()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Enumerate visible top-level windows with a title and return one entry per
 /// executable (first window title and executable icon kept), sorted by
 /// executable name. Cloaked/tool/no-activate windows are filtered out.
@@ -261,7 +274,7 @@ mod win {
         Some((exe, path))
     }
 
-    fn foreground_process_name() -> Option<String> {
+    pub(super) fn foreground_process_name() -> Option<String> {
         // SAFETY: plain query of the current foreground window.
         let hwnd = unsafe { GetForegroundWindow() };
         if hwnd.0.is_null() {

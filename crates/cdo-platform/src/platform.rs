@@ -12,6 +12,24 @@ use crate::{
 /// Callback that wakes the UI thread after a service queues an event.
 pub type Wake = Box<dyn Fn() + Send + Sync + 'static>;
 
+/// Opaque, copyable native window handle used only for window-shell
+/// integration during hidden-in-tray startup. The platform layer converts it
+/// to its own OS type internally.
+#[derive(Clone, Copy, Debug)]
+pub struct NativeWindowHandle(raw_window_handle::RawWindowHandle);
+
+impl NativeWindowHandle {
+    /// Wrap a window-system handle obtained through `raw-window-handle`.
+    pub fn new(raw: raw_window_handle::RawWindowHandle) -> Self {
+        Self(raw)
+    }
+
+    /// Unwrap the portable raw handle for an OS-specific implementation.
+    pub fn raw(self) -> raw_window_handle::RawWindowHandle {
+        self.0
+    }
+}
+
 /// Set of OS services used by the application. Implementations are safe and
 /// contain all platform-specific code behind these traits.
 pub trait Platform: Send + Sync + 'static {
@@ -27,9 +45,25 @@ pub trait Platform: Send + Sync + 'static {
     /// Open the file manager with `path` selected.
     fn reveal_in_file_manager(&self, path: &Path);
 
+    /// Keep a freshly created window invisible up to its first explicit show,
+    /// even if the GUI toolkit paints/shows a first frame during startup
+    /// (eframe does). Windows uses DWM cloaking, macOS can hide or zero alpha,
+    /// X11 can unmap; portable backends may treat this as a no-op when the
+    /// toolkit already keeps a `visible(false)` window unmapped.
+    fn hide_window_before_first_frame(&self, window: crate::NativeWindowHandle);
+
+    /// Undo [`Self::hide_window_before_first_frame`] right before the window
+    /// is shown for the first time. Must be safe to call more than once.
+    fn release_hidden_window(&self, window: crate::NativeWindowHandle);
+
     /// Readable OpenGL renderer name for logs; `gl_context` is a type-erased
     /// `eframe::glow::Context` so this crate stays independent of eframe.
-    fn glow_renderer_name(&self, gl_context: &(dyn Any + 'static)) -> Option<String>;
+    fn opengl_renderer_name(&self, gl_context: &(dyn Any + 'static)) -> Option<String>;
+
+    /// Read the executable name of the current foreground window once.
+    /// Used at startup to resolve process-bound profiles/fallback before the
+    /// overlay is shown for the first time; not a polling loop.
+    fn foreground_process(&self) -> Option<String>;
 
     /// Enumerate currently detected monitors.
     fn list_monitors(&self) -> Vec<MonitorInfo>;

@@ -32,7 +32,7 @@ pub fn show_error(message: &str) {
 
 /// Readable GL_RENDERER name for logs. Kept in the platform module so the
 /// single OpenGL FFI call of the application stays at the platform boundary.
-pub fn glow_renderer_name(gl: &eframe::glow::Context) -> Option<String> {
+pub fn opengl_renderer_name(gl: &eframe::glow::Context) -> Option<String> {
     use eframe::glow::HasContext;
 
     // SAFETY: `get_parameter_string` only reads the GL_RENDERER string owned
@@ -70,6 +70,44 @@ pub fn choose_executable_file() -> Option<PathBuf> {
     #[cfg(not(windows))]
     {
         None
+    }
+}
+
+/// Windows implementation of keeping the freshly created settings window
+/// invisible before its first explicit show: cloak it in DWM so eframe's
+/// first-frame `set_visible(true)` is never composited or shown in the shell.
+pub fn hide_window_before_first_frame(window: raw_window_handle::RawWindowHandle) {
+    set_dwm_cloak(window, true);
+}
+
+/// Undo [`hide_window_before_first_frame`] before the first explicit show.
+pub fn release_hidden_window(window: raw_window_handle::RawWindowHandle) {
+    set_dwm_cloak(window, false);
+}
+
+fn set_dwm_cloak(window: raw_window_handle::RawWindowHandle, cloaked: bool) {
+    use raw_window_handle::RawWindowHandle;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+
+    let RawWindowHandle::Win32(handle) = window else {
+        return;
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut std::ffi::c_void);
+    let value: i32 = i32::from(cloaked);
+    // SAFETY: `hwnd` came from the live eframe window via raw-window-handle;
+    // `value` is a valid BOOL-sized attribute for DWMWA_CLOAK and stays alive
+    // for the duration of the call.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&raw const value).cast(),
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+    if let Err(error) = result {
+        eprintln!("window cloak: {error}");
     }
 }
 

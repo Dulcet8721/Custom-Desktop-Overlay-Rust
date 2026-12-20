@@ -19,6 +19,6 @@ pub use hotkey::{HotkeyBinding, HotkeyEvent, HotkeyService, RegistrationError};
 pub use instance::{InstanceEvent, InstanceGuard, InstanceListener, InstanceStart};
 pub use monitor::{MonitorInfo, MonitorWatcher, remap_index};
 pub use overlay::{OverlayRequest, OverlayService};
-pub use platform::{Platform, PlatformHandle, Wake};
+pub use platform::{NativeWindowHandle, Platform, PlatformHandle, Wake};
 pub use process::{IconRgba, ProcessChoice, ProcessEvent, ProcessWatcher, WindowWatcher};
 pub use tray::{TrayEvent, TrayService};

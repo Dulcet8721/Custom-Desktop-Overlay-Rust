@@ -63,9 +63,21 @@ impl Platform for WindowsPlatform {
         system::reveal_in_file_manager(path);
     }
 
-    fn glow_renderer_name(&self, gl_context: &(dyn Any + 'static)) -> Option<String> {
+    fn hide_window_before_first_frame(&self, window: cdo_platform::NativeWindowHandle) {
+        system::hide_window_before_first_frame(window.raw());
+    }
+
+    fn release_hidden_window(&self, window: cdo_platform::NativeWindowHandle) {
+        system::release_hidden_window(window.raw());
+    }
+
+    fn opengl_renderer_name(&self, gl_context: &(dyn Any + 'static)) -> Option<String> {
         let gl = gl_context.downcast_ref::<eframe::glow::Context>()?;
-        system::glow_renderer_name(gl)
+        system::opengl_renderer_name(gl)
+    }
+
+    fn foreground_process(&self) -> Option<String> {
+        process_service::foreground_process()
     }
 
     fn list_monitors(&self) -> Vec<MonitorInfo> {

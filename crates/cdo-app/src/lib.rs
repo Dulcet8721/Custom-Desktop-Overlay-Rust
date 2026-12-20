@@ -290,7 +290,7 @@ fn run_wgpu(
 
 fn glow_renderer(cc: &eframe::CreationContext<'_>, platform: &PlatformHandle) -> Option<String> {
     let gl = cc.gl.as_ref()?;
-    platform.glow_renderer_name(&**gl)
+    platform.opengl_renderer_name(&**gl)
 }
 
 fn relaunch_with_plan(plan: &[RendererChoice]) -> eframe::Result {

@@ -8,3 +8,4 @@ publish.workspace = true
 cdo-core.workspace = true
 cdo-platform.workspace = true
 eframe.workspace = true
+raw-window-handle.workspace = true

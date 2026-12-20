@@ -20,6 +20,7 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 
 rfd = { version = "0.18", default-features = false }
+raw-window-handle = "0.6"
 # Официальные безопасные COM/Direct3D-обёртки Microsoft для GPU-оверлея.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
