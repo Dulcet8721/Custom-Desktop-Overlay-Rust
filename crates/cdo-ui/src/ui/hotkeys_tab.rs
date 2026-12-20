@@ -233,37 +233,17 @@ pub(super) fn hotkey_row_error(
     None
 }
 
-/// Content height of a hotkey card header. The first card starts at the top
-/// of the viewport, so its header puts the first row on the row grid 27 px
-/// below; each following card's header is shorter by its border, bottom
-/// padding and gap, keeping every section's rows on the same grid.
-pub(super) fn hotkey_section_header_height(first: bool) -> f32 {
+/// Content height of a hotkey card header. Every card starts at the same
+/// top padding, and the first row begins one full row height below the card
+/// top, matching the visual rhythm of the regular sections.
+pub(super) fn hotkey_section_header_height() -> f32 {
     const BORDER: f32 = 1.0;
-    if first {
-        HOTKEY_ROW_HEIGHT - BORDER
-    } else {
-        HOTKEY_ROW_HEIGHT - 2.0 * BORDER - HOTKEY_CARD_BOTTOM_PADDING - HOTKEY_CARD_GAP
-    }
+    HOTKEY_ROW_HEIGHT - BORDER
 }
 
-/// Header height for a card starting at `offset` from the list content top.
-/// If the previous card grew (for example by an error line), the header gains
-/// the few pixels needed to put this card's first row back on the row grid.
-pub(super) fn snapped_hotkey_header_height(offset: f32) -> f32 {
-    const BORDER: f32 = 1.0;
-    let base = hotkey_section_header_height(false);
-    let row_top = offset + BORDER + base;
-    let remainder = row_top.rem_euclid(HOTKEY_ROW_HEIGHT);
-    if remainder.abs() < 1.0e-3 {
-        base
-    } else {
-        base + (HOTKEY_ROW_HEIGHT - remainder)
-    }
-}
-
-/// Boxed hotkey group. Hotkey rows and error lines are laid out on the
-/// [`HOTKEY_ROW_HEIGHT`] grid; the card has inner bottom padding below the
-/// last row and a small gap before the next card.
+/// Boxed hotkey group. Hotkey rows and error lines use
+/// [`HOTKEY_ROW_HEIGHT`]; the card has 6 px inner bottom padding and a 6 px
+/// gap before the next card, matching the section spacing elsewhere.
 pub(super) fn hotkey_section(
     ui: &mut egui::Ui,
     title: &str,
@@ -711,8 +691,8 @@ impl SettingsUi {
             .show(ui, |ui| {
                 scroll_sides(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    let content_top = ui.cursor().top();
-                    hotkey_section(ui, "Global", hotkey_section_header_height(true), |ui| {
+                    let header_height = hotkey_section_header_height();
+                    hotkey_section(ui, "Global", header_height, |ui| {
                         for (index, hotkey) in self.global_hotkeys.iter_mut().enumerate() {
                             let slot = HotkeySlot::Global(index);
                             let capturing = capture == Some(slot);
@@ -755,9 +735,7 @@ impl SettingsUi {
                         }
                     });
 
-                    let profiles_header =
-                        snapped_hotkey_header_height(ui.cursor().top() - content_top);
-                    hotkey_section(ui, "Profiles", profiles_header, |ui| {
+                    hotkey_section(ui, "Profiles", header_height, |ui| {
                         if profile_names.is_empty() {
                             hotkey_message_row(ui, "No profiles yet.");
                         } else {

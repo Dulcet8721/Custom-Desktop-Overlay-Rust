@@ -48,9 +48,9 @@ const HOTKEY_WHEEL_ROWS: f32 = 1.0;
 /// Free space above and below the hotkey list viewport, matching the tabs.
 const HOTKEY_LIST_PADDING: f32 = 6.0;
 /// Inner bottom padding of a hotkey card, below its last row.
-const HOTKEY_CARD_BOTTOM_PADDING: f32 = 3.0;
-/// Vertical gap between hotkey cards.
-const HOTKEY_CARD_GAP: f32 = 3.0;
+const HOTKEY_CARD_BOTTOM_PADDING: f32 = 6.0;
+/// Vertical gap between hotkey cards, matching section spacing elsewhere.
+const HOTKEY_CARD_GAP: f32 = 6.0;
 /// Extra line under a hotkey row that has an error/conflict note.
 const HOTKEY_ERROR_HEIGHT: f32 = 18.0;
 const HOTKEY_ERROR_FONT_SIZE: f32 = 12.0;
