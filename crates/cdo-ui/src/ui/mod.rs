@@ -43,7 +43,7 @@ const DROP_VIEWPORT_MARGIN: f32 = 6.0;
 const PROCESS_PICKER_VISIBLE_ROWS: usize = 5;
 const PROCESS_PICKER_ROW_SPACING: f32 = 4.0;
 const HOTKEY_ROW_HEIGHT: f32 = 27.0;
-/// One wheel notch scrolls one hotkey row.
+/// Wheel distance in hotkey rows.
 const HOTKEY_WHEEL_ROWS: f32 = 1.0;
 /// Free space above and below the hotkey list viewport, matching the tabs.
 const HOTKEY_LIST_PADDING: f32 = 6.0;
@@ -771,13 +771,67 @@ impl SettingsUi {
         });
     }
 
+    /// Current error for the selected profile, shown in the footer on any
+    /// tab so narrow cards never have to truncate it.
+    fn footer_error(&self) -> Option<String> {
+        let profile = self
+            .selected_profile_index()
+            .and_then(|index| self.profiles.get(index))?;
+        let profile_id = profile.id;
+        if let Some((id, message)) = &self.image_notice
+            && *id == profile_id
+        {
+            return Some(message.clone());
+        }
+        if self.previews_enabled
+            && let Some(path) = self.resolve_image_path(profile)
+            && let Some(error) = self.previews.error(&path)
+        {
+            return Some(error);
+        }
+        if let Some((id, message)) = &self.process_binding_error
+            && *id == profile_id
+        {
+            return Some(message.clone());
+        }
+        profile
+            .process
+            .as_deref()
+            .and_then(|process| self.process_owner_except(process, profile_id))
+            .map(|owner| format!("Already bound to {owner}"))
+    }
+
     fn footer(&mut self, ui: &mut egui::Ui) {
         full_width_separator(ui);
-        // Compact top gap: together with the fixed 400 px window height it
-        // keeps the tab area at a whole number of hotkey rows (6 px padding +
-        // 12 × 27 px rows + 6 px padding).
+        // Compact top gap between the separator and the footer controls.
         ui.add_space(1.0);
-        ui.checkbox(&mut self.hide_overlay, "Hide overlay");
+        let footer_error = self.footer_error();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.hide_overlay, "Hide overlay");
+            if let Some(error) = footer_error.as_deref() {
+                ui.add_space(2.0);
+                let width = ui.available_width();
+                if width > 0.0 {
+                    let color = ui.visuals().error_fg_color;
+                    let font = egui::FontId::proportional(11.0);
+                    let truncated = ui
+                        .painter()
+                        .layout_no_wrap(error.to_owned(), font, color)
+                        .size()
+                        .x
+                        > width;
+                    let response = ui.add_sized(
+                        [width, 18.0],
+                        egui::Label::new(egui::RichText::new(error).size(11.0).color(color))
+                            .truncate()
+                            .show_tooltip_when_elided(false),
+                    );
+                    if truncated {
+                        with_wrapped_tooltip(response, &[error]);
+                    }
+                }
+            }
+        });
     }
 }
 

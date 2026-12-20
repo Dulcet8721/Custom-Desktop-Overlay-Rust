@@ -179,44 +179,33 @@ impl SettingsUi {
         } else {
             "No image selected".to_owned()
         };
-        // Fixed three-line Image Info block: name, static metadata, and
-        // animation data (or placeholders), so the card height never jumps
-        // while previews load or change.
-        let meta_text = if let Some(error) = image_error {
-            error.to_owned()
-        } else if let Some(info) = info {
+        // Fixed three-line Image Info block: name, file details, and
+        // animation info (or placeholders), so the card height never jumps
+        // while previews load or change. Errors are shown in the footer so
+        // the narrow card does not truncate them.
+        let meta_text = if let Some(info) = info {
             info.static_label()
         } else if preview_pending {
             "Loading…".to_owned()
         } else if profile.image.is_some() && !previews_enabled {
             "Previews disabled".to_owned()
         } else {
-            "No metadata".to_owned()
+            "No file details".to_owned()
         };
         let data_text = if let Some(info) = info {
             info.animation_label()
-                .unwrap_or_else(|| "Static image".to_owned())
+                .unwrap_or_else(|| "Not animated".to_owned())
         } else if preview_pending {
             "Loading…".to_owned()
+        } else if profile.image.is_some() && !previews_enabled {
+            "No animation info".to_owned()
         } else {
-            "No image data".to_owned()
+            "No animation".to_owned()
         };
         let mut choose_image_clicked = false;
         let mut choose_process_clicked = false;
         let mut browse_exe_clicked = false;
         let original_process = profile.process.clone();
-        let binding_error: Option<String> = self
-            .process_binding_error
-            .as_ref()
-            .filter(|(id, _)| *id == profile.id)
-            .map(|(_, message)| message.clone())
-            .or_else(|| {
-                profile
-                    .process
-                    .as_deref()
-                    .and_then(|process| self.process_owner_except(process, profile.id))
-                    .map(|owner| format!("Already bound to {owner}"))
-            });
         let focus_name_field = std::mem::take(&mut self.focus_name_field);
         let bounds = ui.available_rect_before_wrap();
         let ctx = ui.ctx().clone();
@@ -288,18 +277,13 @@ impl SettingsUi {
                         } else {
                             GRAY
                         };
-                        let meta_color = if image_error.is_some() {
-                            columns[1].visuals().error_fg_color
-                        } else {
-                            GRAY
-                        };
                         section_inline(
                             &mut columns[1],
                             "Image Info",
                             IMAGE_INFO_CONTENT_HEIGHT,
                             |ui| {
                                 image_info_row(ui, &image_text, 12.0, name_color);
-                                image_info_row(ui, &meta_text, 10.5, meta_color);
+                                image_info_row(ui, &meta_text, 10.5, GRAY);
                                 image_info_row(ui, &data_text, 10.5, GRAY);
                             },
                         );
@@ -333,19 +317,10 @@ impl SettingsUi {
                                     with_wrapped_tooltip(bound_response, &[&bound]);
                                 }
 
-                                let error_height = if binding_error.is_some() { 15.0 } else { 0.0 };
-                                let buttons_height =
-                                    3.0 * 22.0 + 2.0 * ui.spacing().item_spacing.y + error_height;
+                                let buttons_height = 3.0 * 22.0 + 2.0 * ui.spacing().item_spacing.y;
                                 let remaining =
                                     (ui.available_height() - buttons_height - 4.0).max(0.0);
                                 ui.add_space(remaining);
-                                if let Some(error) = binding_error.as_deref() {
-                                    ui.label(
-                                        RichText::new(shorten_text(error, 34))
-                                            .size(10.5)
-                                            .color(ui.visuals().error_fg_color),
-                                    );
-                                }
                                 ui.add_enabled_ui(auto_switch_profiles, |ui| {
                                     if ui
                                         .add_sized(
