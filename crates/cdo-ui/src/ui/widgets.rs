@@ -347,6 +347,7 @@ pub(super) fn stepper_i32(ui: &mut egui::Ui, value: &mut i32, min: i32, max: i32
         [64.0, 22.0],
         egui::DragValue::new(value)
             .range(min..=max)
+            .clamp_existing_to_range(false)
             .speed(0.0)
             .suffix(" px"),
     )
