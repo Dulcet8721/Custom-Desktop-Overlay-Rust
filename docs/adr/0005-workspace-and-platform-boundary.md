@@ -106,9 +106,10 @@ FFI-обёрток: сейчас часть блоков объединяет н
 
 Остаётся в фазе 0:
 
-- вынести оркестрацию/сервисы из оболочки `OverlayApp` (`cdo-ui/src/ui.rs`)
-  в `cdo-app` и разбить большой `ui.rs` на тематические view-модули
-  (profiles, profile settings, hotkeys, general, picker, widgets/theme);
+- вынести оркестрацию/сервисы из оболочки `OverlayApp` в `cdo-app`
+  (`crates/cdo-ui/src/ui/mod.rs` и модули `ui/{profiles,profile_settings,
+  hotkeys_tab,general,process,widgets,util}` уже разделяют представления по
+  темам, но `OverlayApp` с сервисами пока живёт в `cdo-ui`);
 - ввести стабильные newtype-ID (`ProfileId`, `MonitorId`) вместо индексов в
   долгоживущем состоянии;
 - `thiserror` в библиотечных крейтах, `tracing` + panic hook/crash-лог;

@@ -41,7 +41,10 @@ cargo run -p cdo --bin custom-desktop-overlay
   (мониторы, оверлей, хоткеи, трей, single instance, процессы). Публичный API
   безопасный.
 - `crates/cdo-ui` — переносимые egui-представления и preview-cache; работает
-  только через трейты `cdo-platform`, без ОС и `unsafe`.
+  только через трейты `cdo-platform`, без ОС и `unsafe`. Представления
+  разделены на модули `ui/{mod,profiles,profile_settings,hotkeys_tab,general,
+  process,widgets,util,tests}.rs`; оркестрация `OverlayApp` пока остаётся
+  здесь и будет вынесена в `cdo-app` следующим шагом.
 - `crates/cdo-app` — оркестрация запуска, выбор рендера и fallback; без ОС и
   `unsafe`.
 - `crates/cdo` — тонкий composition root: подключает платформенный крейт по

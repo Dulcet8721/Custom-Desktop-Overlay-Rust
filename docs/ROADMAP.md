@@ -41,7 +41,7 @@ workspace разделён на `cdo-core` / `cdo-platform` / `cdo-platform-wind
 `cdo-platform-windows`, остальные крейты используют безопасные трейты и
 `#![forbid(unsafe_code)]` (ADR 0005). Это примерно **85 %** итогового
 пользовательского функционала; в фазе 0 ещё остаются вынос оркестрации из
-`OverlayApp` и распил `ui.rs`, стабильные ID, логирование/panic hook, CI и
+`OverlayApp` и распил `ui.rs` (модули представлений уже выделены), стабильные ID, логирование/panic hook, CI и
 unsafe-линты.
 
 Осталось перенести/сделать (оценка — доля оставшейся работы):
@@ -61,8 +61,9 @@ unsafe-линты.
    `cdo-platform` / `cdo-platform-windows` / `cdo-ui` / `cdo-app` / тонкий
    `cdo`, трейт платформы и fake-реализация, `forbid(unsafe_code)` вне
    платформенного крейта — сделано (ADR 0005). Осталось: вынести
-   оркестрацию/сервисы из `OverlayApp` в `cdo-app` и разбить `ui.rs` на
-   view-модули, стабильные `ProfileId`/`MonitorId`, panic hook и
+   оркестрацию/сервисы из `OverlayApp` в `cdo-app` (модули представлений
+   `ui/{profiles,profile_settings,hotkeys_tab,general,process,widgets,util}`
+   уже выделены), стабильные `ProfileId`/`MonitorId`, panic hook и
    логирование, Linux-check в CI, включение unsafe-линтов. Поведение UI не
    меняется.
 2. **GIF** — базово готово (см. фазу 5); доводка памяти — вместе с hardening.
@@ -90,8 +91,10 @@ unsafe-линты.
 - **Архитектурный долг (фаза 0, частично закрыт):** workspace, платформенный
   трейт + fake и изоляция unsafe сделаны (ADR 0005); `cdo-core` больше не
   смешивает декодирование и egui-кэш (`media.rs` и `preview_cache.rs`).
-  Осталось: `ui.rs` — всё ещё большой файл с оркестрацией/сервисами внутри
-  `OverlayApp` (вынести в `cdo-app` и разбить на view-модули), долгоживущее
+  Сделано: `ui.rs` разбит на `ui/mod.rs` и тематические модули
+  (`profiles`, `profile_settings`, `hotkeys_tab`, `general`, `process`,
+  `widgets`, `util`, `tests`). Осталось: вынести оркестрацию/сервисы из
+  `OverlayApp` в `cdo-app`; долгоживущее
   состояние хранит индексы `usize` вместо стабильных `ProfileId` (индексы
   ремапятся вручную при move/remove).
 
@@ -103,8 +106,9 @@ unsafe-линты.
 модулей и `unsafe` в `cdo-platform-windows`; `#![forbid(unsafe_code)]` в
 остальных крейтах; target-зависимость платформенного крейта в тонком `cdo`
 (ADR 0005). Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
-`cdo-app` и разбить `ui.rs` на view-модули, стабильные `ProfileId`/`MonitorId`,
-`thiserror`/`tracing` + panic hook, CI/Linux-check, `cargo deny`/audit и
+`cdo-app` (модули представлений уже выделены), стабильные
+`ProfileId`/`MonitorId`, `thiserror`/`tracing` + panic hook, CI/Linux-check,
+`cargo deny`/audit и
 включение clippy-линтов по `unsafe`-блокам.
 
 **Результат:** workspace и правила, при которых дальнейший код нельзя случайно
