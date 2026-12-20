@@ -438,7 +438,7 @@ impl SettingsUi {
             profiles_scroll_override: None,
             profiles_scroll_to_end: false,
             focus_name_field: false,
-            focus_profile_row: None,
+            focus_profile_row: selected_profile,
             next_profile_id,
             config_path,
             renderer: config.renderer.clone(),
@@ -766,6 +766,11 @@ impl SettingsUi {
                 }
                 if response.clicked() {
                     self.tab = tab;
+                    if tab == Tab::Profiles {
+                        // Returning from another tab should restore keyboard
+                        // focus to the selected row so Delete keeps working.
+                        self.focus_profile_row = self.selected_profile;
+                    }
                 }
             }
         });
