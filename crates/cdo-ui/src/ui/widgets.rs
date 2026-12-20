@@ -341,7 +341,7 @@ pub(super) fn axis_control(ui: &mut egui::Ui, label: &str, value: &mut i32, min:
 /// forced to a text cursor so the field does not look like a resize handle.
 pub(super) fn stepper_i32(ui: &mut egui::Ui, value: &mut i32, min: i32, max: i32) {
     if step_button(ui, "−", "Decrease") {
-        *value = (*value - 1).clamp(min, max);
+        *value = step_i32(*value, -1, min, max);
     }
     ui.add_sized(
         [64.0, 22.0],
@@ -353,7 +353,18 @@ pub(super) fn stepper_i32(ui: &mut egui::Ui, value: &mut i32, min: i32, max: i32
     )
     .on_hover_cursor(egui::CursorIcon::Text);
     if step_button(ui, "+", "Increase") {
-        *value = (*value + 1).clamp(min, max);
+        *value = step_i32(*value, 1, min, max);
+    }
+}
+
+fn step_i32(value: i32, delta: i32, min: i32, max: i32) -> i32 {
+    let next = value.saturating_add(delta);
+    if value < min || value > max {
+        // Preserve an out-of-range saved value (no monitor to clamp against)
+        // and keep the step direction; clamp only inside the normal range.
+        next
+    } else {
+        next.clamp(min, max)
     }
 }
 
