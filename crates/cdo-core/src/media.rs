@@ -325,16 +325,31 @@ pub enum OverlaySource {
 /// frame are returned as an animation; static images as one RGBA image.
 pub fn load_overlay_source(path: &Path) -> Result<OverlaySource, MediaError> {
     if crate::animation::looks_like_animation(path) {
-        let animation = crate::animation::decode_animation(path)?;
-        if animation.is_animated() {
-            return Ok(OverlaySource::Animated(animation));
+        match crate::animation::decode_animation(path) {
+            Ok(animation) => {
+                if animation.is_animated() {
+                    return Ok(OverlaySource::Animated(animation));
+                }
+                let mut animation = animation;
+                let frame = animation
+                    .frames
+                    .pop()
+                    .ok_or(MediaError::AnimationNoFrames)?;
+                return Ok(OverlaySource::Static(frame.rgba));
+            }
+            Err(
+                MediaError::AnimationTooManyFrames { .. }
+                | MediaError::AnimationTooLarge { .. }
+                | MediaError::AnimationFrameDecode(_)
+                | MediaError::AnimationInconsistentDimensions
+                | MediaError::AnimationNoFrames,
+            ) => {
+                // Keep the overlay usable by showing the static first frame
+                // when the animation exceeds limits or a late frame is broken.
+                return decode_full(path).map(OverlaySource::Static);
+            }
+            Err(error) => return Err(error),
         }
-        let mut animation = animation;
-        let frame = animation
-            .frames
-            .pop()
-            .ok_or(MediaError::AnimationNoFrames)?;
-        return Ok(OverlaySource::Static(frame.rgba));
     }
     decode_full(path).map(OverlaySource::Static)
 }

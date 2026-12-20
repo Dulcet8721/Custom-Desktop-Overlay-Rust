@@ -309,7 +309,8 @@ pub(super) fn axis_control(ui: &mut egui::Ui, label: &str, value: &mut i32, min:
     // The slider moves in 10 px steps, but the precise value from +/- or the
     // text field must survive. Never let the slider round `value` on its own:
     // give it a quantized local copy and write back only real user changes.
-    let mut slider_value = (((*value as f32) / 10.0).round() as i32 * 10).clamp(min, max);
+    let mut slider_value =
+        ((*value as f32 / 10.0).round() * 10.0).clamp(min as f32, max as f32) as i32;
     let slider_response = ui.add(
         egui::Slider::new(&mut slider_value, min..=max)
             .show_value(false)

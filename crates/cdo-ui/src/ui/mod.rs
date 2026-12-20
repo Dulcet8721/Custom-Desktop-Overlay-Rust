@@ -8,7 +8,6 @@ use cdo_core::config::{self, AppConfig, ProfileConfig};
 use cdo_core::geometry::{self, RectI};
 use cdo_core::hotkeys;
 use cdo_core::ids::{MonitorId, ProfileId};
-use cdo_core::media;
 use cdo_core::profile_switch::{self, FallbackMode};
 use cdo_platform::{MonitorInfo, OverlayRequest, ProcessChoice};
 
@@ -467,6 +466,16 @@ impl SettingsUi {
         self.profiles.iter().position(|profile| profile.id == id)
     }
 
+    /// True when at least one enabled hotkey is configured and not known to
+    /// have failed OS registration (so it can restore a hidden window).
+    pub fn has_restorable_hotkey(&self) -> bool {
+        let bindings = self.desired_hotkey_bindings();
+        !bindings.is_empty()
+            && bindings
+                .iter()
+                .any(|binding| !self.hotkey_registration_errors.contains_key(&binding.id))
+    }
+
     /// Index of the active profile in the current list, if any.
     pub fn active_profile_index(&self) -> Option<usize> {
         self.active_profile.and_then(|id| self.profile_index(id))
@@ -535,14 +544,6 @@ impl SettingsUi {
             .filter_map(|profile| self.resolve_image_path(profile))
             .collect();
         self.previews.retain(&keep);
-    }
-
-    /// Apply a newly chosen image path to a profile after validating it.
-    pub fn apply_chosen_image(&mut self, profile_id: ProfileId, path: PathBuf) {
-        match media::probe(&path) {
-            Ok(_) => self.apply_validated_image(profile_id, path),
-            Err(error) => self.show_image_error(profile_id, &path, &error.to_string()),
-        }
     }
 
     /// Apply an image path that has already passed [`media::probe`] on a

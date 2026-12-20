@@ -187,10 +187,12 @@ impl App {
             listener.set_wake(Box::new(move || wake_ctx.request_repaint()));
         }
 
-        // Normal launch starts hidden in the tray. If neither tray nor global
-        // hotkeys could start, show the window immediately so the app cannot
-        // become inaccessible.
-        let start_hidden = enable_overlay && (hotkey_service.is_some() || tray_service.is_some());
+        // Normal launch starts hidden in the tray. If neither tray nor at
+        // least one usable global hotkey can restore the window, show it
+        // immediately so the app cannot become inaccessible.
+        let can_restore_initially =
+            tray_service.is_some() || (hotkey_service.is_some() && ui.has_restorable_hotkey());
+        let start_hidden = enable_overlay && can_restore_initially;
         if start_hidden {
             // eframe unconditionally calls `set_visible(true)` after painting
             // the first frame; ask the platform to keep that frame invisible
@@ -531,10 +533,10 @@ impl App {
     }
 
     fn process_hotkey_events(&mut self, ctx: &egui::Context) {
-        let Some(service) = self.hotkey_service.as_ref() else {
-            return;
+        let events = match self.hotkey_service.as_ref() {
+            Some(service) => service.drain(),
+            None => return,
         };
-        let events = service.drain();
         if events.is_empty() {
             return;
         }
@@ -544,11 +546,11 @@ impl App {
                 HotkeyEvent::Report(errors) => {
                     self.ui.set_hotkey_registration_errors(errors);
                 }
-                HotkeyEvent::Pressed(id) => {
+                HotkeyEvent::Pressed { id, profile_id } => {
                     // While capturing, a press can only be a stale event from
                     // before the bindings were suspended.
                     if !capturing {
-                        self.apply_hotkey_action(id, ctx);
+                        self.apply_hotkey_action(id, profile_id, ctx);
                     }
                 }
                 HotkeyEvent::TaskbarClick => {
@@ -560,17 +562,36 @@ impl App {
                 }
             }
         }
+        // If the window is hidden without a tray icon and no hotkey can
+        // restore it anymore (for example all registrations failed), bring
+        // the settings window back instead of leaving the app unreachable.
+        if self.hotkey_service.is_some()
+            && self.tray_service.is_none()
+            && !self.settings_visible
+            && !self.ui.has_restorable_hotkey()
+        {
+            self.show_settings_window(ctx);
+        }
     }
 
-    fn apply_hotkey_action(&mut self, action_id: i32, ctx: &egui::Context) {
+    fn apply_hotkey_action(
+        &mut self,
+        action_id: i32,
+        profile_id: Option<u64>,
+        ctx: &egui::Context,
+    ) {
         match action_id {
             1 => self.ui.toggle_overlay_visibility(),
             2 => self.toggle_settings_window(ctx),
             3 => self.ui.next_profile(),
             4 => self.quit_app(ctx),
             other if other >= 100 => {
-                let index = (other - 100) as usize;
-                self.ui.activate_profile_and_show(index);
+                let Some(profile_id) = profile_id else {
+                    return;
+                };
+                if let Some(index) = self.ui.profile_index(ProfileId::new(profile_id)) {
+                    self.ui.activate_profile_and_show(index);
+                }
             }
             _ => {}
         }
@@ -699,7 +720,8 @@ impl eframe::App for App {
         if ctx.input(|input| input.viewport().close_requested()) {
             // If neither global hotkeys nor a tray icon are available, closing
             // must still exit or there would be no way to restore the app.
-            let can_restore = self.hotkey_service.is_some() || self.tray_service.is_some();
+            let can_restore = self.tray_service.is_some()
+                || (self.hotkey_service.is_some() && self.ui.has_restorable_hotkey());
             if self.quit_requested || !can_restore {
                 self.ui.save_config();
             } else {

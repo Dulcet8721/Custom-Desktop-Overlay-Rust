@@ -1196,32 +1196,33 @@ struct DirWatcher {
     dir: PathBuf,
 }
 
-/// (nearest existing directory, whether it must be watched recursively).
-fn watch_root(path: &Path) -> Option<(PathBuf, bool)> {
+/// Nearest existing ancestor directory of `path`. Watching it without
+/// recursion still reports creation/rename of the missing child directory;
+/// the next re-arm then moves the watch one level deeper, so a missing path
+/// never creates a recursive watcher over a broad system directory.
+fn watch_root(path: &Path) -> Option<PathBuf> {
     let mut dir = path.parent().map(Path::to_path_buf)?;
     if dir.as_os_str().is_empty() {
         dir = PathBuf::from(".");
     }
-    let mut subtree = false;
     loop {
         if dir.is_dir() {
-            return Some((dir, subtree));
+            return Some(dir);
         }
         dir = dir.parent()?.to_path_buf();
-        subtree = true;
     }
 }
 
 impl DirWatcher {
     fn arm(path: &Path) -> Option<Self> {
-        let (dir, subtree) = watch_root(path)?;
+        let dir = watch_root(path)?;
         let wide = wide_null(&dir.to_string_lossy());
         // SAFETY: `wide` is a NUL-terminated path that lives for the call; no
         // security attributes are needed.
         let handle = unsafe {
             FindFirstChangeNotificationW(
                 PCWSTR::from_raw(wide.as_ptr()),
-                subtree,
+                false,
                 FILE_NOTIFY_CHANGE_FILE_NAME
                     | FILE_NOTIFY_CHANGE_SIZE
                     | FILE_NOTIFY_CHANGE_LAST_WRITE
@@ -1236,7 +1237,7 @@ impl DirWatcher {
     }
 
     fn watches(&self, path: &Path) -> bool {
-        watch_root(path).is_some_and(|(dir, _)| dir == self.dir)
+        watch_root(path).is_some_and(|dir| dir == self.dir)
     }
 
     /// Re-arm after the notification fired. Returns false when the handle is

@@ -63,7 +63,7 @@ impl cdo_platform::HotkeyService for HotkeyService {
 #[cfg(windows)]
 mod win {
     use std::cell::Cell;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
@@ -444,6 +444,7 @@ mod win {
             .unwrap_or_default();
 
         let mut registered: HashSet<i32> = HashSet::new();
+        let mut active_profiles: HashMap<i32, u64> = HashMap::new();
         let mut message = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         loop {
             // SAFETY: standard message loop on the thread owning `hwnd`.
@@ -464,12 +465,20 @@ mod win {
                         .ok()
                         .and_then(|mut pending| pending.take())
                     {
-                        apply_bindings(hwnd, &bindings, &mut registered, &event_tx);
+                        apply_bindings(
+                            hwnd,
+                            &bindings,
+                            &mut registered,
+                            &mut active_profiles,
+                            &event_tx,
+                        );
                         wake();
                     }
                 }
                 WM_HOTKEY => {
-                    let _ = event_tx.send(HotkeyEvent::Pressed(message.wParam.0 as i32));
+                    let id = message.wParam.0 as i32;
+                    let profile_id = active_profiles.get(&id).copied();
+                    let _ = event_tx.send(HotkeyEvent::Pressed { id, profile_id });
                     wake();
                 }
                 WM_APP_TASKBAR_CLICK => {
@@ -542,6 +551,7 @@ mod win {
         hwnd: HWND,
         bindings: &[HotkeyBinding],
         registered: &mut HashSet<i32>,
+        active_profiles: &mut HashMap<i32, u64>,
         event_tx: &Sender<HotkeyEvent>,
     ) {
         // SAFETY: called on the thread that owns `hwnd`.
@@ -550,6 +560,7 @@ mod win {
                 let _ = UnregisterHotKey(Some(hwnd), id);
             }
         }
+        active_profiles.clear();
 
         let mut errors = Vec::new();
         for binding in bindings {
@@ -571,6 +582,9 @@ mod win {
             match unsafe { RegisterHotKey(Some(hwnd), binding.id, modifiers, vk) } {
                 Ok(()) => {
                     registered.insert(binding.id);
+                    if let Some(profile_id) = binding.profile_id {
+                        active_profiles.insert(binding.id, profile_id);
+                    }
                 }
                 Err(_) => errors.push(RegistrationError {
                     id: binding.id,

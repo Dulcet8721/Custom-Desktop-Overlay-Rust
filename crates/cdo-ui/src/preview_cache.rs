@@ -42,6 +42,7 @@ struct DecodeJob {
 struct PreviewPayload {
     preview: DecodedPreview,
     animation: Option<animation::AnimationPreviewData>,
+    animation_error: Option<String>,
 }
 
 struct DecodeResult {
@@ -51,8 +52,8 @@ struct DecodeResult {
     result: Result<PreviewPayload, media::MediaError>,
 }
 
-/// Animated GIF preview for Profile Settings: downscaled RGBA frames and the
-/// single egui texture that is updated with the current frame.
+/// Animated GIF/WebP preview for Profile Settings: downscaled RGBA frames and
+/// the single egui texture that is updated with the current frame.
 struct GifPreview {
     width: u32,
     height: u32,
@@ -60,7 +61,11 @@ struct GifPreview {
     delays_ms: Vec<u32>,
     texture: egui::TextureHandle,
     current_frame: usize,
-    start: Instant,
+    /// Playback time accumulated only while the settings window is focused;
+    /// unfocused frames leave it unchanged, pausing the animation.
+    elapsed_ms: u64,
+    last_tick: Instant,
+    was_focused: bool,
 }
 
 /// At most this many previews are kept; the least recently used entry is
@@ -72,14 +77,19 @@ fn decode_preview_payload(
     want_animation: bool,
 ) -> Result<PreviewPayload, media::MediaError> {
     let preview = media::decode_preview(path)?;
-    let animation = if want_animation && animation::looks_like_animation(path) {
-        animation::decode_animation_preview(path, animation::PREVIEW_MAX_SIDE)
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
-    Ok(PreviewPayload { preview, animation })
+    let mut animation = None;
+    let mut animation_error = None;
+    if want_animation && animation::looks_like_animation(path) {
+        match animation::decode_animation_preview(path, animation::PREVIEW_MAX_SIDE) {
+            Ok(data) => animation = data,
+            Err(error) => animation_error = Some(error.to_string()),
+        }
+    }
+    Ok(PreviewPayload {
+        preview,
+        animation,
+        animation_error,
+    })
 }
 
 /// One worker thread decodes previews on demand, one job at a time. Requests
@@ -181,9 +191,9 @@ impl PreviewCache {
     /// their animation is not decoded again every frame.
     pub fn request_animated(&mut self, path: PathBuf) {
         if self.animations.contains_key(&path)
-            || self.animation_checked.contains(&path)
             || self.pending.contains_key(&path)
             || self.errors.contains_key(&path)
+            || (self.textures.contains_key(&path) && self.animation_checked.contains(&path))
         {
             return;
         }
@@ -282,6 +292,9 @@ impl PreviewCache {
                         egui::TextureOptions::LINEAR,
                     );
                     self.errors.remove(&result.path);
+                    if let Some(error) = payload.animation_error {
+                        self.errors.insert(result.path.clone(), error);
+                    }
                     self.touch(&result.path);
                     self.textures
                         .insert(result.path.clone(), PreviewEntry { texture, info });
@@ -311,7 +324,9 @@ impl PreviewCache {
                                 delays_ms: animation.delays_ms,
                                 texture,
                                 current_frame: 0,
-                                start: Instant::now(),
+                                elapsed_ms: 0,
+                                last_tick: Instant::now(),
+                                was_focused: false,
                             },
                         );
                     }
@@ -369,12 +384,30 @@ impl PreviewCache {
     /// Returns `None` when the path has no animated preview (static image,
     /// GIF too large for animated preview, or previews disabled).
     pub fn animation_texture(&mut self, path: &Path) -> Option<(egui::TextureHandle, Duration)> {
+        let focused = self
+            .ctx
+            .input(|input| input.viewport().focused != Some(false));
         let animation = self.animations.get_mut(path)?;
         let total: u32 = animation.delays_ms.iter().sum();
         if total == 0 || animation.frames.is_empty() {
             return None;
         }
-        let elapsed = (animation.start.elapsed().as_millis() as u64 % u64::from(total)) as u32;
+        let now = Instant::now();
+        if focused {
+            if !animation.was_focused {
+                animation.last_tick = now;
+                animation.was_focused = true;
+            }
+            let delta_ms = now
+                .saturating_duration_since(animation.last_tick)
+                .as_millis() as u64;
+            animation.elapsed_ms = animation.elapsed_ms.saturating_add(delta_ms);
+            animation.last_tick = now;
+        } else {
+            animation.was_focused = false;
+            animation.last_tick = now;
+        }
+        let elapsed = (animation.elapsed_ms % u64::from(total)) as u32;
         let mut frame = 0usize;
         let mut frame_start = 0u32;
         for (index, delay) in animation.delays_ms.iter().copied().enumerate() {
@@ -408,12 +441,15 @@ impl PreviewCache {
     }
 
     fn evict_oldest(&mut self, protect: &Path) {
+        let focus = self.animation_focus.clone();
         while self.textures.len() > MAX_CACHED_PREVIEWS {
             let oldest = {
                 let access = self.access.borrow();
                 access
                     .iter()
-                    .filter(|(path, _)| path.as_path() != protect)
+                    .filter(|(path, _)| {
+                        path.as_path() != protect && focus.as_deref() != Some(path.as_path())
+                    })
                     .min_by_key(|(_, stamp)| **stamp)
                     .map(|(path, _)| path.clone())
             };
@@ -422,6 +458,7 @@ impl PreviewCache {
             };
             self.textures.remove(&oldest);
             self.animations.remove(&oldest);
+            self.animation_checked.remove(&oldest);
             self.access.borrow_mut().remove(&oldest);
         }
     }

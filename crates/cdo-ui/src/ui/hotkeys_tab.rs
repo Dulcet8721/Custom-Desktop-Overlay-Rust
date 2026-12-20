@@ -570,10 +570,15 @@ impl SettingsUi {
                     None => continue,
                 }
             };
+            let profile_id = (index >= global_count)
+                .then(|| index - global_count)
+                .and_then(|profile_index| self.profiles.get(profile_index))
+                .map(|profile| profile.id.get());
             bindings.push(HotkeyBinding {
                 id: action_id,
                 key: key.clone(),
                 enabled: true,
+                profile_id,
             });
         }
         bindings

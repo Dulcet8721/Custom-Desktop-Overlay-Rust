@@ -402,11 +402,11 @@ impl SettingsUi {
         }
     }
 
-    pub(super) fn row_data(&self, index: usize) -> RowData {
+    pub(super) fn row_data(&self, index: usize, load_preview: bool) -> RowData {
         let profile = &self.profiles[index];
         let previews_enabled = self.previews_enabled;
         let image_path = self.resolve_image_path(profile);
-        let preview = if previews_enabled {
+        let preview = if previews_enabled && load_preview {
             image_path
                 .as_ref()
                 .and_then(|path| self.previews.entry(path))
@@ -458,15 +458,21 @@ impl SettingsUi {
             None => (0..self.profiles.len()).map(Some).collect(),
         };
         let mut ghost: Option<(usize, Vec2)> = None;
+        let viewport = ui.clip_rect();
 
-        // Previews are requested lazily: only rows that are actually laid out
-        // (the visible list rows and the floating drag copy) trigger decoding.
+        // Previews are requested lazily: only rows intersecting the visible
+        // list viewport (and the floating drag copy) trigger decoding/touching.
         for source in slots {
             match source {
                 Some(index) => {
-                    self.request_preview(index);
+                    let row_top = ui.cursor().top();
+                    let visible =
+                        row_top + ROW_HEIGHT > viewport.top() && row_top < viewport.bottom();
+                    if visible {
+                        self.request_preview(index);
+                    }
                     let focus = self.take_row_focus_request(index);
-                    self.profile_row(ui, index, action, focus);
+                    self.profile_row(ui, index, action, focus, visible);
                 }
                 None => {
                     let Some(preview) = preview else {
@@ -474,9 +480,14 @@ impl SettingsUi {
                     };
                     if preview.releasing {
                         // Release frame: the row is shown in its landing slot.
-                        self.request_preview(preview.from);
+                        let row_top = ui.cursor().top();
+                        let visible =
+                            row_top + ROW_HEIGHT > viewport.top() && row_top < viewport.bottom();
+                        if visible {
+                            self.request_preview(preview.from);
+                        }
                         let focus = self.take_row_focus_request(preview.from);
-                        self.profile_row(ui, preview.from, action, focus);
+                        self.profile_row(ui, preview.from, action, focus, visible);
                     } else {
                         let (rect, _) = ui.allocate_exact_size(
                             vec2(ui.available_width(), ROW_HEIGHT),
@@ -507,7 +518,7 @@ impl SettingsUi {
             let painter = ui.ctx().layer_painter(layer);
             let visuals = ui.visuals().clone();
             self.request_preview(index);
-            let data = self.row_data(index);
+            let data = self.row_data(index, true);
             let look = RowLook {
                 selected: false,
                 hovered: false,
@@ -535,8 +546,9 @@ impl SettingsUi {
         index: usize,
         action: &mut Option<ProfileAction>,
         request_focus: bool,
+        visible: bool,
     ) {
-        let data = self.row_data(index);
+        let data = self.row_data(index, visible);
         let profile_id = data.id;
 
         // Rows are keyed by stable profile ID, not by position, so drag state,
@@ -595,6 +607,7 @@ impl SettingsUi {
             // menu item, but only while the row itself owns keyboard focus
             // and no popup/drag/text input is using the key.
             if response.has_focus()
+                && data.selected
                 && ui.input(|input| {
                     input.key_pressed(egui::Key::Delete) && input.modifiers == egui::Modifiers::NONE
                 })
@@ -726,6 +739,9 @@ impl SettingsUi {
             self.monitor_selection = profile.monitor;
         }
         self.selected_profile = Some(id);
+        // Keep keyboard focus on the selected row when selection changes
+        // programmatically (hotkeys, process switching, tray).
+        self.focus_profile_row = Some(id);
     }
 
     /// Make a profile active and keep the list focused on it. Hotkey and

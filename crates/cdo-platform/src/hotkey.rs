@@ -9,6 +9,8 @@ pub struct HotkeyBinding {
     pub key: String,
     /// Whether the binding should be registered with the OS.
     pub enabled: bool,
+    /// Stable profile id for per-profile shortcuts, resolved at press time.
+    pub profile_id: Option<u64>,
 }
 
 /// OS registration failure for one binding.
@@ -26,7 +28,12 @@ pub struct RegistrationError {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HotkeyEvent {
     /// A registered shortcut was pressed.
-    Pressed(i32),
+    Pressed {
+        /// Action id that was registered.
+        id: i32,
+        /// Stable profile id when the binding belongs to a profile.
+        profile_id: Option<u64>,
+    },
     /// Result of the latest binding update; an empty list means every
     /// enabled shortcut is registered.
     Report(Vec<RegistrationError>),

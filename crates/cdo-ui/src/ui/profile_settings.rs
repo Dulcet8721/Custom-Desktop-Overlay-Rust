@@ -439,11 +439,20 @@ impl SettingsUi {
                                             );
                                         }
 
-                                        if response.double_clicked() {
+                                        if response.clicked() || response.double_clicked() {
                                             profile.monitor = monitor_index;
                                             selected_monitor = monitor_index;
-                                        } else if response.clicked() {
-                                            selected_monitor = monitor_index;
+                                            if let Some((width, height)) = monitors
+                                                .get(monitor_index)
+                                                .map(|monitor| (monitor.width, monitor.height))
+                                            {
+                                                profile.offset_x =
+                                                    geometry::clamp_offset(profile.offset_x, width);
+                                                profile.offset_y = geometry::clamp_offset(
+                                                    profile.offset_y,
+                                                    height,
+                                                );
+                                            }
                                         }
                                         if label_truncated {
                                             with_wrapped_tooltip(response, &[label]);
@@ -523,9 +532,9 @@ impl SettingsUi {
         if let Some((_, next_frame)) = animated
             && ctx.input(|input| input.viewport().focused != Some(false))
         {
-            // Wake up exactly at the next GIF frame boundary. While the window
-            // is unfocused the animation shows its current frame without
-            // scheduling repaints; focus gain repaints immediately.
+            // Wake up exactly at the next animation frame boundary. While the
+            // window is unfocused playback is paused and no repaints are
+            // scheduled; focus gain resumes from the same frame.
             ctx.request_repaint_after(next_frame);
         }
     }
