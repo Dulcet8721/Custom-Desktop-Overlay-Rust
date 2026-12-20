@@ -7,16 +7,25 @@ use std::path::Path;
 use image::imageops::FilterType;
 use image::{ImageFormat, ImageReader};
 
+/// Maximum accepted image file size in bytes (64 MiB).
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum accepted image dimension on either side in pixels.
 pub const MAX_DIMENSION: u32 = 16_384;
+/// Maximum accepted total pixel count.
 pub const MAX_PIXELS: u64 = 40_000_000;
+/// Longest side of a cached preview image in pixels.
 pub const PREVIEW_MAX_SIDE: u32 = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Decoded image metadata.
 pub struct ImageInfo {
+    /// Image width in pixels.
     pub width: u32,
+    /// Image height in pixels.
     pub height: u32,
+    /// Human-readable format name (`PNG`, `JPEG`, `GIF`, ...).
     pub format: &'static str,
+    /// File size in bytes.
     pub bytes: u64,
     /// Filled in for animated GIFs once the preview decoder has read the
     /// frames; `None` for static images and for GIFs that fall back to a
@@ -25,12 +34,16 @@ pub struct ImageInfo {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+/// Frame count and total duration of an animated preview.
 pub struct AnimationInfo {
+    /// Number of frames in the animation.
     pub frames: u32,
+    /// Total animation duration in milliseconds.
     pub duration_ms: u64,
 }
 
 impl ImageInfo {
+    /// Single-line metadata summary shown in the UI.
     pub fn metadata_label(&self) -> String {
         let mut label = format!(
             "{}×{} · {} · {}",
@@ -52,10 +65,15 @@ impl ImageInfo {
     }
 }
 
+/// Decoded preview image scaled to fit the preview limit.
 pub struct DecodedPreview {
+    /// Metadata of the original image.
     pub info: ImageInfo,
+    /// Preview width in pixels.
     pub width: u32,
+    /// Preview height in pixels.
     pub height: u32,
+    /// RGBA8 pixel data, `width * height * 4` bytes.
     pub rgba: Vec<u8>,
 }
 
@@ -273,6 +291,7 @@ pub fn decode_preview(path: &Path) -> Result<DecodedPreview, MediaError> {
     })
 }
 
+/// Decode the whole image into an RGBA8 image after validating limits.
 pub fn decode_full(path: &Path) -> Result<image::RgbaImage, MediaError> {
     Ok(decode_rgba8(path)?.1)
 }
@@ -280,7 +299,9 @@ pub fn decode_full(path: &Path) -> Result<image::RgbaImage, MediaError> {
 /// Image ready for the overlay backend: either one static RGBA frame or an
 /// animated GIF with pre-decoded frames and per-frame delays.
 pub enum OverlaySource {
+    /// Single static RGBA frame.
     Static(image::RgbaImage),
+    /// Pre-decoded animated GIF frames.
     Animated(crate::gif::DecodedGif),
 }
 
@@ -299,10 +320,12 @@ pub fn load_overlay_source(path: &Path) -> Result<OverlaySource, MediaError> {
     decode_full(path).map(OverlaySource::Static)
 }
 
+/// Size of a preview preserving aspect ratio, limited to [`PREVIEW_MAX_SIDE`].
 pub fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
     preview_dimensions_to(width, height, PREVIEW_MAX_SIDE)
 }
 
+/// Size of a preview preserving aspect ratio, limited to `max_side`.
 pub fn preview_dimensions_to(width: u32, height: u32, max_side: u32) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (width, height);
@@ -317,6 +340,7 @@ pub fn preview_dimensions_to(width: u32, height: u32, max_side: u32) -> (u32, u3
     (scaled_width, scaled_height)
 }
 
+/// Format a byte count as a compact human-readable size.
 pub fn human_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")

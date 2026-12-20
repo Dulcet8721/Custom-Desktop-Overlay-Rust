@@ -584,6 +584,7 @@ impl SettingsUi {
         }
     }
 
+    /// Process one frame of keyboard input while a hotkey field is capturing.
     pub fn process_hotkey_capture(&mut self, ctx: &egui::Context) {
         let Some(slot) = self.hotkey_capture else {
             return;
@@ -617,6 +618,7 @@ impl SettingsUi {
         }
     }
 
+    /// Stop capturing and clear the capture error and field rect.
     pub fn cancel_hotkey_capture(&mut self) {
         self.hotkey_capture = None;
         self.hotkey_capture_error = None;

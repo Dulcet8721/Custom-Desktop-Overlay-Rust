@@ -15,16 +15,19 @@ use eframe::egui;
 pub use cdo_core::media::human_size;
 
 #[derive(Clone)]
+/// Cached static preview texture and metadata for one image path.
 pub struct PreviewEntry {
     texture: egui::TextureHandle,
     info: ImageInfo,
 }
 
 impl PreviewEntry {
+    /// Texture uploaded for the preview.
     pub fn texture(&self) -> &egui::TextureHandle {
         &self.texture
     }
 
+    /// Metadata of the original image.
     pub fn info(&self) -> ImageInfo {
         self.info
     }
@@ -103,6 +106,7 @@ pub struct PreviewCache {
 }
 
 impl PreviewCache {
+    /// Spawn the background decoder thread and create an empty cache.
     pub fn new(ctx: egui::Context) -> Self {
         let (result_tx, rx) = mpsc::channel();
         let (jobs_tx, jobs_rx) = mpsc::channel::<DecodeJob>();
@@ -321,16 +325,19 @@ impl PreviewCache {
             .retain(|path, _| keep.contains(path));
     }
 
+    /// Look up a cached preview without queuing a decode.
     pub fn entry(&self, path: &Path) -> Option<PreviewEntry> {
         let entry = self.textures.get(path)?;
         self.touch(path);
         Some(entry.clone())
     }
 
+    /// Last decode error for `path`, if any.
     pub fn error(&self, path: &Path) -> Option<String> {
         self.errors.get(path).cloned()
     }
 
+    /// True while a decode for `path` is queued or running.
     pub fn is_pending(&self, path: &Path) -> bool {
         self.pending.contains_key(path)
     }

@@ -5,10 +5,15 @@
 //! Win32/egui types makes it easy to test.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Integer rectangle in physical pixels (monitor or window bounds).
 pub struct RectI {
+    /// Left edge.
     pub x: i32,
+    /// Top edge.
     pub y: i32,
+    /// Width in pixels.
     pub width: i32,
+    /// Height in pixels.
     pub height: i32,
 }
 

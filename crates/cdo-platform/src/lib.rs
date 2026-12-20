@@ -4,6 +4,7 @@
 //! these traits behind a safe public API. The UI, domain and orchestration
 //! crates only depend on this crate and never touch OS types or `unsafe`.
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod fake;
 mod hotkey;

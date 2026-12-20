@@ -154,6 +154,7 @@ pub(super) fn process_picker_row(
 }
 
 impl SettingsUi {
+    /// Show or update the process picker modal for `profile_id`.
     pub fn install_process_choices(
         &mut self,
         profile_id: ProfileId,
@@ -178,6 +179,7 @@ impl SettingsUi {
         }
     }
 
+    /// Close the process picker modal.
     pub fn close_process_picker(&mut self) {
         self.process_picker = None;
     }
@@ -202,6 +204,7 @@ impl SettingsUi {
             .map(|profile| profile.name.clone())
     }
 
+    /// Set or clear a profile's process binding, rejecting duplicates.
     pub fn set_profile_process_by_id(&mut self, profile_id: ProfileId, process: Option<String>) {
         let Some(index) = self
             .profiles
@@ -230,6 +233,7 @@ impl SettingsUi {
         self.process_refresh_requested = true;
     }
 
+    /// Apply a foreground executable change using the profile-switching rules.
     pub fn apply_foreground_process(&mut self, exe: &str) {
         let profiles: Vec<SwitchProfile> = self
             .profiles

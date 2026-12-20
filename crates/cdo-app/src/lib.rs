@@ -1,6 +1,7 @@
 //! Portable application orchestration: startup, renderer fallback and
 //! composition of the settings UI over the safe [`cdo_platform::Platform`].
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 use std::env;
 use std::path::PathBuf;

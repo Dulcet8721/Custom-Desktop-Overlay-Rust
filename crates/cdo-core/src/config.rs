@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::ids::{MonitorId, ProfileId};
 
+/// File name of the portable configuration stored next to the executable.
 pub const CONFIG_FILE_NAME: &str = "settings.toml";
 
 /// Error returned when saving the configuration file fails.
@@ -23,16 +24,23 @@ pub enum ConfigError {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
+/// Top-level configuration persisted in `settings.toml`.
 pub struct AppConfig {
+    /// Selected renderer and wgpu backend.
     pub renderer: RendererConfig,
+    /// Saved settings-window position.
     pub window: WindowConfig,
+    /// Profiles and the active profile id.
     pub profiles: ProfilesConfig,
+    /// Global and per-profile shortcuts.
     pub hotkey: HotkeysConfig,
+    /// General UI and profile-switching options.
     pub general: GeneralConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
+/// Renderer selection persisted under `[renderer]`.
 pub struct RendererConfig {
     /// `glow` or `wgpu`.
     pub api: String,
@@ -45,11 +53,14 @@ pub struct RendererConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
+    /// Horizontal position in logical points, once placed.
     pub x: Option<i32>,
+    /// Vertical position in logical points, once placed.
     pub y: Option<i32>,
 }
 
 impl WindowConfig {
+    /// Return the saved position only when both coordinates are present.
     pub fn position(&self) -> Option<(i32, i32)> {
         Some((self.x?, self.y?))
     }
@@ -57,24 +68,35 @@ impl WindowConfig {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
+/// Profiles section: the active profile id and the ordered profile list.
 pub struct ProfilesConfig {
+    /// Stable id of the active profile, if any.
     pub active: Option<ProfileId>,
     #[serde(rename = "profile")]
+    /// Profiles in display order.
     pub profiles: Vec<ProfileConfig>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
+/// One overlay profile stored under `[[profiles.profile]]`.
 pub struct ProfileConfig {
+    /// Stable profile identifier.
     pub id: ProfileId,
+    /// Display name shown in the profile list.
     pub name: String,
+    /// Image path as entered or chosen by the user.
     pub image: Option<String>,
+    /// Optional executable name bound to this profile.
     pub process: Option<String>,
     /// Stable monitor id in short config form: `"DISPLAY1"` for `\\.\DISPLAY1`.
     /// A missing or unknown monitor falls back to the first detected monitor.
     pub monitor: Option<MonitorId>,
+    /// Horizontal offset from the monitor center in physical pixels.
     pub offset_x: i32,
+    /// Vertical offset from the monitor center in physical pixels.
     pub offset_y: i32,
+    /// Uniform overlay scale in the 0.0–2.0 range.
     pub scale: f32,
 }
 
@@ -99,36 +121,51 @@ pub fn normalize_scale(value: f32) -> f32 {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
+/// Hotkey section: global actions and per-profile shortcuts.
 pub struct HotkeysConfig {
     #[serde(rename = "global")]
+    /// Global actions (toggle overlay/settings, next profile, quit).
     pub global: Vec<GlobalHotkeyConfig>,
     #[serde(rename = "profile")]
+    /// Per-profile shortcuts keyed by stable profile id.
     pub profiles: Vec<ProfileHotkeyConfig>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
+/// One persisted global shortcut.
 pub struct GlobalHotkeyConfig {
+    /// Stable action id (for example `toggle_overlay`).
     pub id: String,
+    /// Canonical shortcut string, empty when unassigned.
     pub key: String,
+    /// Whether the shortcut should be registered.
     pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
+/// One persisted per-profile shortcut.
 pub struct ProfileHotkeyConfig {
+    /// Profile this shortcut belongs to.
     pub profile_id: ProfileId,
+    /// Canonical shortcut string, empty when unassigned.
     pub key: String,
+    /// Whether the shortcut should be registered.
     pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
+/// General application options under `[general]`.
 pub struct GeneralConfig {
     /// `dark` or `light`.
     pub theme: String,
+    /// Whether foreground process changes switch profiles automatically.
     pub auto_switch_profiles: bool,
+    /// Fallback mode name: `hide_overlay`, `do_nothing` or `show_profile`.
     pub fallback_mode: String,
+    /// Profile activated by the `show_profile` fallback mode.
     pub fallback_profile: Option<ProfileId>,
     /// Master switch for previews in the profile list and Profile Settings.
     pub previews: bool,
@@ -143,6 +180,7 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Default configuration used when no configuration file exists.
     pub fn first_run() -> Self {
         Self {
             renderer: RendererConfig::default(),
@@ -221,11 +259,15 @@ impl Default for GeneralConfig {
     }
 }
 
+/// Result of loading the configuration, including a non-fatal warning.
 pub struct LoadOutcome {
+    /// Loaded configuration or first-run defaults.
     pub config: AppConfig,
+    /// Recovery warning when the primary file was invalid or missing.
     pub warning: Option<String>,
 }
 
+/// Path of `settings.toml` next to the current executable.
 pub fn default_path() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -233,6 +275,7 @@ pub fn default_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(CONFIG_FILE_NAME))
 }
 
+/// Load `path`, falling back to its backup or defaults with a warning.
 pub fn load(path: &Path) -> LoadOutcome {
     let backup = backup_path(path);
 
@@ -293,6 +336,7 @@ fn load_backup(path: &Path, warning: Option<String>) -> LoadOutcome {
     }
 }
 
+/// Write `config` atomically to `path`, keeping a backup of the last valid file.
 pub fn save(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     let text = format_config(config);
 

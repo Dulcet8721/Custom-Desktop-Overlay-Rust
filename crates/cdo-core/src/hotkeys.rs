@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// One non-modifier key of a global shortcut.
 pub enum KeyCode {
     /// `b'A'..=b'Z'`
     Letter(u8),
@@ -27,30 +28,52 @@ pub enum KeyCode {
 /// absent: Windows does not deliver the Fn key to applications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpecialKey {
+    /// Tab key.
     Tab,
+    /// Enter/Return key.
     Enter,
+    /// Backspace key.
     Backspace,
+    /// Escape key.
     Escape,
+    /// Spacebar.
     Space,
+    /// Delete key.
     Delete,
+    /// Insert key.
     Insert,
+    /// Home key.
     Home,
+    /// End key.
     End,
+    /// Page Up key.
     PageUp,
+    /// Page Down key.
     PageDown,
+    /// Left arrow key.
     Left,
+    /// Up arrow key.
     Up,
+    /// Right arrow key.
     Right,
+    /// Down arrow key.
     Down,
+    /// Caps Lock key.
     CapsLock,
+    /// Print Screen key.
     PrintScreen,
+    /// Pause/Break key.
     Pause,
+    /// Scroll Lock key.
     ScrollLock,
+    /// Num Lock key.
     NumLock,
+    /// Context menu / Apps key.
     Menu,
 }
 
 impl SpecialKey {
+    /// Canonical token stored in configuration and shown in the UI.
     pub fn canonical(self) -> &'static str {
         match self {
             Self::Tab => "Tab",
@@ -137,16 +160,27 @@ impl SpecialKey {
 /// Their Windows virtual-key codes do not depend on the active layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Punctuation {
+    /// Backquote/grave key (left of `1`, also `ё` on Russian layout).
     Backquote,
+    /// Minus key.
     Minus,
+    /// Equals/plus key.
     Equals,
+    /// Left bracket key.
     OpenBracket,
+    /// Right bracket key.
     CloseBracket,
+    /// Backslash key.
     Backslash,
+    /// Semicolon key.
     Semicolon,
+    /// Quote/apostrophe key.
     Quote,
+    /// Comma key.
     Comma,
+    /// Period key.
     Period,
+    /// Slash key.
     Slash,
 }
 
@@ -206,6 +240,7 @@ impl Punctuation {
 }
 
 impl KeyCode {
+    /// Canonical key token without modifiers.
     pub fn canonical(self) -> String {
         match self {
             Self::Letter(letter) => (letter as char).to_string(),
@@ -231,15 +266,22 @@ impl KeyCode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Parsed, validated shortcut combination.
 pub struct ParsedHotkey {
+    /// Ctrl modifier.
     pub ctrl: bool,
+    /// Alt modifier.
     pub alt: bool,
+    /// Shift modifier.
     pub shift: bool,
+    /// Windows/Super modifier.
     pub win: bool,
+    /// Non-modifier key.
     pub key: KeyCode,
 }
 
 impl ParsedHotkey {
+    /// True when any modifier is held.
     pub fn has_modifier(self) -> bool {
         self.ctrl || self.alt || self.shift || self.win
     }

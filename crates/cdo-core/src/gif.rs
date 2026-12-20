@@ -17,6 +17,7 @@ use image::imageops::FilterType;
 
 use crate::media::MediaError;
 
+/// Maximum number of frames decoded for an animated GIF.
 pub const MAX_GIF_FRAMES: usize = 1000;
 /// Total decoded RGBA pixels across all frames (48 MP ≈ 192 MiB of CPU RAM).
 pub const MAX_GIF_TOTAL_PIXELS: u64 = 48_000_000;
@@ -25,6 +26,7 @@ pub const MAX_GIF_TOTAL_PIXELS: u64 = 48_000_000;
 /// such frames at 100 ms and never faster than 20 ms per frame; without this
 /// normalization a 0-delay GIF plays at 100 fps instead of ~10 fps.
 pub const MIN_FRAME_DELAY_MS: u32 = 20;
+/// Upper bound for a normalized frame delay in milliseconds.
 pub const MAX_FRAME_DELAY_MS: u32 = 10_000;
 const ZERO_DELAY_FALLBACK_MS: u32 = 100;
 /// Delays at or below this value (0–1 centisecond) are treated as 100 ms.
@@ -38,23 +40,33 @@ pub const MAX_PREVIEW_ANIM_FRAMES: usize = 500;
 /// Total downscaled RGBA pixels across all preview frames (24 MP ≈ 96 MiB).
 pub const MAX_PREVIEW_ANIM_PIXELS: u64 = 24_000_000;
 
+/// One decoded GIF frame with its normalized display delay.
 pub struct GifFrame {
+    /// Full-canvas RGBA8 frame.
     pub rgba: image::RgbaImage,
+    /// Normalized frame delay in milliseconds.
     pub delay_ms: u32,
 }
 
+/// Fully decoded animated GIF.
 pub struct DecodedGif {
+    /// Canvas width in pixels.
     pub width: u32,
+    /// Canvas height in pixels.
     pub height: u32,
+    /// Frames in playback order.
     pub frames: Vec<GifFrame>,
 }
 
 /// Downscaled frames for the animated preview in Profile Settings.
 pub struct GifPreviewData {
+    /// Canvas width of the downscaled preview in pixels.
     pub width: u32,
+    /// Canvas height of the downscaled preview in pixels.
     pub height: u32,
     /// RGBA8 frames, `width * height * 4` bytes each.
     pub frames: Vec<Vec<u8>>,
+    /// Normalized delay for each preview frame in milliseconds.
     pub delays_ms: Vec<u32>,
 }
 
@@ -71,6 +83,7 @@ fn normalize_delay_ms(numer: u32, denom: u32) -> u32 {
 }
 
 impl DecodedGif {
+    /// True when the GIF has more than one frame.
     pub fn is_animated(&self) -> bool {
         self.frames.len() > 1
     }

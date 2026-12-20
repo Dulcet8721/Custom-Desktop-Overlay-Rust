@@ -169,6 +169,7 @@ enum ProfileAction {
     Move { from: usize, insert_at: usize },
 }
 
+/// Portable settings window state and egui views.
 pub struct SettingsUi {
     tab: Tab,
     dark: bool,
@@ -417,10 +418,12 @@ impl SettingsUi {
         self.profiles.iter().position(|profile| profile.id == id)
     }
 
+    /// Index of the active profile in the current list, if any.
     pub fn active_profile_index(&self) -> Option<usize> {
         self.active_profile.and_then(|id| self.profile_index(id))
     }
 
+    /// Index of the selected profile in the current list, if any.
     pub fn selected_profile_index(&self) -> Option<usize> {
         self.selected_profile.and_then(|id| self.profile_index(id))
     }
@@ -477,6 +480,7 @@ impl SettingsUi {
         self.previews.retain(&keep);
     }
 
+    /// Apply a newly chosen image path to a profile after validating it.
     pub fn apply_chosen_image(&mut self, profile_id: ProfileId, path: PathBuf) {
         let Some(index) = self
             .profiles
@@ -506,6 +510,7 @@ impl SettingsUi {
         }
     }
 
+    /// Build the overlay request for the active profile and current monitors.
     pub fn overlay_request(&self) -> OverlayRequest {
         let Some(profile) = self
             .active_profile_index()
@@ -631,6 +636,7 @@ impl SettingsUi {
         }
     }
 
+    /// Persist the configuration once; later calls are no-ops.
     pub fn save_config(&mut self) {
         if self.config_saved {
             return;
@@ -752,28 +758,32 @@ impl SettingsUi {
         }
     }
 
-    /// One-time process/fallback resolution at startup (before the first
-    /// overlay request) and on every foreground change.
+    /// Store the settings-window top-left position in logical points.
     pub fn set_window_position(&mut self, position: (i32, i32)) {
         self.window_position = Some(position);
     }
 
+    /// Re-apply the current theme to `ctx`.
     pub fn apply_theme_from_orchestrator(&self, ctx: &egui::Context) {
         self.apply_theme(ctx);
     }
 
+    /// Profile id of the open process picker, if any.
     pub fn process_picker_profile(&self) -> Option<ProfileId> {
         self.process_picker.as_ref().map(|picker| picker.profile_id)
     }
 
+    /// True while the process picker modal is open.
     pub fn process_picker_open(&self) -> bool {
         self.process_picker.is_some()
     }
 
+    /// True while a hotkey field is capturing keyboard input.
     pub fn hotkey_capture_active(&self) -> bool {
         self.hotkey_capture.is_some()
     }
 
+    /// Replace hotkey registration errors shown in the Hotkeys tab.
     pub fn set_hotkey_registration_errors(&mut self, errors: Vec<cdo_platform::RegistrationError>) {
         self.hotkey_registration_errors = errors
             .into_iter()
@@ -781,22 +791,27 @@ impl SettingsUi {
             .collect();
     }
 
+    /// Clear OS registration errors after new bindings were applied.
     pub fn clear_hotkey_registration_errors(&mut self) {
         self.hotkey_registration_errors.clear();
     }
 
+    /// True when the user hid the overlay.
     pub fn hide_overlay_visible(&self) -> bool {
         self.hide_overlay
     }
 
+    /// True when the dark theme is active.
     pub fn theme_dark(&self) -> bool {
         self.dark
     }
 
+    /// Toggle the stored "Hide overlay" flag.
     pub fn toggle_overlay_visibility(&mut self) {
         self.hide_overlay = !self.hide_overlay;
     }
 
+    /// Activate the next profile in list order, wrapping around.
     pub fn next_profile(&mut self) {
         if let Some(index) = next_profile_index(self.active_profile_index(), self.profiles.len()) {
             self.set_active_profile(index);
@@ -811,22 +826,27 @@ impl SettingsUi {
         }
     }
 
+    /// Take the pending "re-evaluate foreground process" request flag.
     pub fn take_process_refresh_request(&mut self) -> bool {
         std::mem::take(&mut self.process_refresh_requested)
     }
 
+    /// Take a pending native image dialog request.
     pub fn take_pending_image_dialog(&mut self) -> Option<ProfileId> {
         self.pending_image_dialog.take()
     }
 
+    /// Take a pending native "Browse .exe..." dialog request.
     pub fn take_pending_exe_dialog(&mut self) -> Option<ProfileId> {
         self.pending_exe_dialog.take()
     }
 
+    /// Take a pending process-picker worker request.
     pub fn take_pending_process_dialog(&mut self) -> Option<ProfileId> {
         self.pending_process_dialog.take()
     }
 
+    /// Take a pending "reveal path in file manager" request.
     pub fn take_pending_reveal_path(&mut self) -> Option<PathBuf> {
         self.pending_reveal_path.take()
     }

@@ -7,15 +7,21 @@
 use crate::ids::ProfileId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What happens when the focused process matches no bound profile.
 pub enum FallbackMode {
+    /// Hide the overlay while the bound profile is inactive.
     HideOverlay,
+    /// Leave the active profile and overlay unchanged.
     DoNothing,
+    /// Activate a configured fallback profile.
     ShowProfile,
 }
 
 impl FallbackMode {
+    /// All fallback modes in UI order.
     pub const ALL: [Self; 3] = [Self::HideOverlay, Self::DoNothing, Self::ShowProfile];
 
+    /// Human-readable label shown in the UI.
     pub fn label(self) -> &'static str {
         match self {
             Self::HideOverlay => "Hide overlay",
@@ -24,6 +30,7 @@ impl FallbackMode {
         }
     }
 
+    /// Identifier stored in `settings.toml`.
     pub fn config_value(self) -> &'static str {
         match self {
             Self::HideOverlay => "hide_overlay",
@@ -32,6 +39,7 @@ impl FallbackMode {
         }
     }
 
+    /// Parse a stored fallback mode, defaulting to `DoNothing`.
     pub fn from_config(value: &str) -> Self {
         match value {
             "hide_overlay" => Self::HideOverlay,
@@ -42,15 +50,25 @@ impl FallbackMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+/// Minimal profile view used for switching decisions.
 pub struct SwitchProfile {
+    /// Stable profile id.
     pub id: ProfileId,
+    /// Optional executable name bound to the profile.
     pub process: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Decision produced by [`resolve_switch`].
 pub enum SwitchAction {
+    /// No change is needed.
     None,
-    Activate { profile_id: ProfileId },
+    /// Activate the profile with this id.
+    Activate {
+        /// Id of the profile to activate.
+        profile_id: ProfileId,
+    },
+    /// Hide the overlay because the bound profile lost focus.
     HideOverlay,
 }
 

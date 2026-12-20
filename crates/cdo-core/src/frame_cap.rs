@@ -1,3 +1,5 @@
+//! Frame pacing helper that limits the UI loop to the monitor refresh rate.
+
 use std::time::{Duration, Instant};
 
 /// Caps the UI frame rate at the refresh rate of the monitor the window is on.
@@ -14,6 +16,7 @@ pub struct FrameCap {
 }
 
 impl FrameCap {
+    /// Create a cap with an optional maximum refresh rate override.
     pub fn new(max_hz: Option<u32>) -> Self {
         let mut cap = Self {
             max_hz,
@@ -51,6 +54,7 @@ impl FrameCap {
     }
 
     #[allow(dead_code)] // Used by debug logging and tests, not every release bin.
+    /// Current effective refresh-rate cap in hertz.
     pub fn hz(&self) -> u32 {
         self.hz
     }
