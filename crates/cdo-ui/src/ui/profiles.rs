@@ -581,7 +581,6 @@ impl SettingsUi {
                 })
                 && !egui::Popup::is_any_open(ui.ctx())
                 && !egui::DragAndDrop::has_any_payload(ui.ctx())
-                && !ui.ctx().egui_wants_keyboard_input()
             {
                 *action = Some(ProfileAction::Remove(index));
             }
@@ -735,6 +734,7 @@ impl SettingsUi {
             offset_x: 0,
             offset_y: 0,
             scale: 1.0,
+            reload_token: 0,
         });
         self.profile_hotkeys.push(Hotkey {
             id: String::new(),
@@ -762,9 +762,9 @@ impl SettingsUi {
         let id = self.allocate_profile_id();
         profile.id = id;
         self.next_profile_id = id.next();
-        profile.name = format!("{} copy", profile.name);
-        profile.process = None;
         let new_index = self.profiles.len();
+        profile.name = sanitize_profile_name(&format!("{} copy", profile.name), new_index);
+        profile.process = None;
         let name = profile.name.clone();
         self.profiles.push(profile);
         self.profile_hotkeys.push(Hotkey {

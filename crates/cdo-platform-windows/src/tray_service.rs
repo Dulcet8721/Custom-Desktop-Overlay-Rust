@@ -109,6 +109,7 @@ mod win {
 
     const WM_APP_TRAY: u32 = WM_APP + 1;
     const WM_APP_THEME: u32 = WM_APP + 2;
+    const WM_APP_SHUTDOWN: u32 = WM_APP + 3;
     const TRAY_ICON_ID: u32 = 1;
     const ID_HIDE_OVERLAY: usize = 1;
     const ID_SETTINGS: usize = 2;
@@ -230,19 +231,23 @@ mod win {
             });
             let (event_tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::channel();
+            let (ack_tx, ack_rx) = mpsc::channel::<()>();
             let thread_shared = Arc::clone(&shared);
             let thread = std::thread::Builder::new()
                 .name("cdo-tray".to_owned())
-                .spawn(move || run_thread(thread_shared, event_tx, ready_tx))
+                .spawn(move || run_thread(thread_shared, event_tx, ready_tx, ack_rx))
                 .ok()?;
 
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Some(hwnd)) => Some(Self {
-                    hwnd: HWND(hwnd as *mut core::ffi::c_void),
-                    shared,
-                    rx,
-                    thread: Some(thread),
-                }),
+                Ok(Some(hwnd)) => {
+                    ack_tx.send(()).ok()?;
+                    Some(Self {
+                        hwnd: HWND(hwnd as *mut core::ffi::c_void),
+                        shared,
+                        rx,
+                        thread: Some(thread),
+                    })
+                }
                 _ => None,
             }
         }
@@ -444,7 +449,12 @@ mod win {
         }
     }
 
-    fn run_thread(shared: Arc<Shared>, events: Sender<TrayEvent>, ready_tx: Sender<Option<isize>>) {
+    fn run_thread(
+        shared: Arc<Shared>,
+        events: Sender<TrayEvent>,
+        ready_tx: Sender<Option<isize>>,
+        ack_rx: Receiver<()>,
+    ) {
         let class_name = format!("CDO_TrayWindow-{}", std::process::id());
         let class_wide = wide_null(&class_name);
         // SAFETY: valid module handle for this executable.
@@ -527,6 +537,9 @@ mod win {
                     let _ = DestroyIcon(state.nid.hIcon);
                 }
             }
+            MENU_THEME.with(|cell| {
+                cell.borrow_mut().take();
+            });
             // SAFETY: window is ours on this thread.
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -534,7 +547,7 @@ mod win {
             let _ = ready_tx.send(None);
             return;
         }
-        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() || ack_rx.recv().is_err() {
             let state = TRAY_STATE.with(|cell| cell.borrow_mut().take());
             if let Some(state) = state {
                 // SAFETY: icon was already added for this window.
@@ -572,13 +585,16 @@ mod win {
             unsafe {
                 DispatchMessageW(&message);
             }
+            if message.message == WM_APP_SHUTDOWN {
+                break;
+            }
         }
 
         let state = TRAY_STATE.with(|cell| cell.borrow_mut().take());
         if let Some(state) = state {
             // SAFETY: `state.nid` describes the tray icon added for this window.
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_DELETE, &state.nid);
+            if !unsafe { Shell_NotifyIconW(NIM_DELETE, &state.nid) }.as_bool() {
+                tracing::warn!("tray: Shell_NotifyIconW(NIM_DELETE) failed");
             }
             // SAFETY: the icon handle belongs to the tray state and is no
             // longer used after the icon has been removed.
@@ -589,6 +605,11 @@ mod win {
         MENU_THEME.with(|cell| {
             cell.borrow_mut().take();
         });
+        // SAFETY: window is ours on this thread and is destroyed only after
+        // the icon referencing it has been removed.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
     }
 
     unsafe extern "system" fn window_proc(
@@ -618,9 +639,11 @@ mod win {
                     return LRESULT(0);
                 }
                 WM_CLOSE => {
+                    // Let the message loop remove the tray icon and release
+                    // resources before the owner window is destroyed.
                     // SAFETY: `hwnd` belongs to this thread.
                     unsafe {
-                        let _ = DestroyWindow(hwnd);
+                        let _ = PostMessageW(Some(hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
                     }
                     return LRESULT(0);
                 }

@@ -64,6 +64,7 @@ impl cdo_platform::HotkeyService for HotkeyService {
 mod win {
     use std::cell::Cell;
     use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
@@ -100,6 +101,7 @@ mod win {
 
     struct Shared {
         pending: Mutex<Option<Vec<HotkeyBinding>>>,
+        bindings_queued: AtomicBool,
     }
 
     pub(super) struct ServiceHandle {
@@ -118,24 +120,29 @@ mod win {
         pub(super) fn start(wake: Box<dyn Fn() + Send + Sync>) -> Option<Self> {
             let shared = Arc::new(Shared {
                 pending: Mutex::new(None),
+                bindings_queued: AtomicBool::new(false),
             });
             let (event_tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::channel();
+            let (ack_tx, ack_rx) = mpsc::channel::<()>();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::from(wake);
             let thread_shared = Arc::clone(&shared);
             let thread_wake = Arc::clone(&wake);
             let thread = std::thread::Builder::new()
                 .name("cdo-hotkeys".to_owned())
-                .spawn(move || run_thread(thread_shared, event_tx, ready_tx, thread_wake))
+                .spawn(move || run_thread(thread_shared, event_tx, ready_tx, ack_rx, thread_wake))
                 .ok()?;
 
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Some(hwnd)) => Some(Self {
-                    hwnd: HWND(hwnd as *mut core::ffi::c_void),
-                    shared,
-                    rx,
-                    thread: Some(thread),
-                }),
+                Ok(Some(hwnd)) => {
+                    ack_tx.send(()).ok()?;
+                    Some(Self {
+                        hwnd: HWND(hwnd as *mut core::ffi::c_void),
+                        shared,
+                        rx,
+                        thread: Some(thread),
+                    })
+                }
                 _ => None,
             }
         }
@@ -144,10 +151,12 @@ mod win {
             if let Ok(mut pending) = self.shared.pending.lock() {
                 *pending = Some(bindings);
             }
-            // SAFETY: PostMessageW is thread-safe and `hwnd` stays valid
-            // until Drop posts WM_CLOSE and joins the owner thread.
-            unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_APP_BINDINGS, WPARAM(0), LPARAM(0));
+            if !self.shared.bindings_queued.swap(true, Ordering::AcqRel) {
+                // SAFETY: PostMessageW is thread-safe and `hwnd` stays valid
+                // until Drop posts WM_CLOSE and joins the owner thread.
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_APP_BINDINGS, WPARAM(0), LPARAM(0));
+                }
             }
         }
 
@@ -351,6 +360,7 @@ mod win {
         shared: Arc<Shared>,
         event_tx: Sender<HotkeyEvent>,
         ready_tx: Sender<Option<isize>>,
+        ack_rx: Receiver<()>,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
         let class_name = format!("CDO_HotkeyWindow-{}", std::process::id());
@@ -401,9 +411,11 @@ mod win {
                 return;
             }
         };
-        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
-            // SAFETY: window is ours on this thread; the receiver dropped after
-            // the startup timeout, so clean up and exit without entering the loop.
+        // Wait for the owner to confirm reception; a dropped receiver/ack
+        // means the startup timed out and the thread must clean up itself.
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() || ack_rx.recv().is_err() {
+            // SAFETY: window is ours on this thread; clean up instead of
+            // entering the message loop.
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
@@ -441,14 +453,20 @@ mod win {
             }
             match message.message {
                 WM_APP_BINDINGS => {
-                    let bindings = shared
+                    // Clear the wake flag before taking the pending list so a
+                    // concurrent set_bindings either lands in this take or
+                    // queues a fresh wake-up. A stale wake-up with no pending
+                    // list must not apply an empty binding list.
+                    shared.bindings_queued.store(false, Ordering::Release);
+                    if let Some(bindings) = shared
                         .pending
                         .lock()
                         .ok()
                         .and_then(|mut pending| pending.take())
-                        .unwrap_or_default();
-                    apply_bindings(hwnd, &bindings, &mut registered, &event_tx);
-                    wake();
+                    {
+                        apply_bindings(hwnd, &bindings, &mut registered, &event_tx);
+                        wake();
+                    }
                 }
                 WM_HOTKEY => {
                     let _ = event_tx.send(HotkeyEvent::Pressed(message.wParam.0 as i32));

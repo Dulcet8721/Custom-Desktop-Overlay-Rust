@@ -307,10 +307,10 @@ impl PreviewCache {
                     }
                     if result.want_animation && !had_animation {
                         // Static image / static GIF / over the preview limits:
-                        // release frames of a previously open animated GIF and
                         // remember the path so animation is not requested again
-                        // every frame.
-                        self.animations.clear();
+                        // every frame. keep_animation() owns releasing frames of
+                        // a previously open GIF (so a stale result cannot clear
+                        // the animation of the currently focused profile).
                         self.animation_checked.insert(result.path.clone());
                     }
                     self.evict_oldest(&result.path);

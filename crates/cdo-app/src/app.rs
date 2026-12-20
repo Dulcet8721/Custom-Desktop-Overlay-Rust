@@ -31,6 +31,14 @@ enum ImageDialogOutcome {
     Rejected { path: PathBuf, error: String },
 }
 
+struct ProcessDialog {
+    profile_id: ProfileId,
+    /// `true` for an explicit "Choose running process..." request that must
+    /// open the picker; `false` for a background refresh of an open picker.
+    opens_picker: bool,
+    rx: Receiver<Vec<ProcessChoice>>,
+}
+
 /// Portable orchestration wrapper around the settings UI state.
 pub struct App {
     ui: SettingsUi,
@@ -40,7 +48,7 @@ pub struct App {
     overlay_applied: Option<OverlayRequest>,
     image_dialog: Option<(ProfileId, Receiver<Option<ImageDialogOutcome>>)>,
     exe_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
-    process_dialog: Option<(ProfileId, Receiver<Vec<ProcessChoice>>)>,
+    process_dialog: Option<ProcessDialog>,
     process_picker_watcher: Option<Box<dyn WindowWatcher>>,
     process_reload_pending: bool,
     tray_service: Option<Box<dyn TrayService>>,
@@ -322,7 +330,12 @@ impl App {
         }
     }
 
-    fn start_process_list(&mut self, profile_id: ProfileId, ctx: &egui::Context) {
+    fn start_process_list(
+        &mut self,
+        profile_id: ProfileId,
+        opens_picker: bool,
+        ctx: &egui::Context,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = ctx.clone();
         let platform = Arc::clone(&self.platform);
@@ -337,15 +350,25 @@ impl App {
             tracing::error!("process list: could not start the worker thread: {error}");
             return;
         }
-        self.process_dialog = Some((profile_id, rx));
+        self.process_dialog = Some(ProcessDialog {
+            profile_id,
+            opens_picker,
+            rx,
+        });
         self.process_reload_pending = false;
     }
 
     fn start_choose_process_for(&mut self, profile_id: ProfileId, ctx: &egui::Context) {
-        if self.process_dialog.is_some() {
+        // An in-flight background refresh can be replaced by an explicit open
+        // request; another explicit open request is ignored while pending.
+        if self
+            .process_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.opens_picker)
+        {
             return;
         }
-        self.start_process_list(profile_id, ctx);
+        self.start_process_list(profile_id, true, ctx);
     }
 
     fn start_process_list_refresh(&mut self, ctx: &egui::Context) {
@@ -355,7 +378,7 @@ impl App {
         if self.process_dialog.is_some() {
             return;
         }
-        self.start_process_list(profile_id, ctx);
+        self.start_process_list(profile_id, false, ctx);
     }
 
     fn install_process_choices(
@@ -378,21 +401,28 @@ impl App {
     }
 
     fn poll_process_dialog(&mut self, ctx: &egui::Context) {
-        let Some((profile_id, rx)) = self.process_dialog.as_ref() else {
+        let Some(dialog) = self.process_dialog.as_ref() else {
             return;
         };
-        let profile_id = *profile_id;
-        match rx.try_recv() {
+        let profile_id = dialog.profile_id;
+        let opens_picker = dialog.opens_picker;
+        match dialog.rx.try_recv() {
             Ok(choices) => {
                 self.process_dialog = None;
                 // The profile may have been removed while the list was built.
-                if self.ui.profile_index(profile_id).is_some() {
+                if self.ui.profile_index(profile_id).is_none() {
+                    if self.ui.process_picker_profile() == Some(profile_id) {
+                        self.close_process_picker(ctx);
+                    }
+                    return;
+                }
+                let picker_still_open = self.ui.process_picker_open()
+                    && self.ui.process_picker_profile() == Some(profile_id);
+                if opens_picker || picker_still_open {
                     self.install_process_choices(profile_id, choices, ctx);
                     if self.process_reload_pending && self.process_dialog.is_none() {
                         self.start_process_list_refresh(ctx);
                     }
-                } else {
-                    self.close_process_picker(ctx);
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -430,6 +460,15 @@ impl App {
         } else {
             self.process_picker_watcher = None;
             self.process_reload_pending = false;
+            // Discard an in-flight background refresh of a modal that has since
+            // been closed (an explicit open request is kept until it opens).
+            if self
+                .process_dialog
+                .as_ref()
+                .is_some_and(|dialog| !dialog.opens_picker)
+            {
+                self.process_dialog = None;
+            }
         }
     }
 
@@ -697,6 +736,12 @@ impl eframe::App for App {
             .is_some_and(|watcher| watcher.changed());
         let fallback_due = self.monitor_watcher.is_none()
             && self.last_monitor_refresh.elapsed() >= MONITOR_REFRESH_INTERVAL;
+        if self.monitor_watcher.is_none() {
+            // Without a native display-change watcher, schedule the next poll
+            // explicitly: the event loop is otherwise idle and would never
+            // wake up to run it.
+            ctx.request_repaint_after(MONITOR_REFRESH_INTERVAL);
+        }
         #[cfg(debug_assertions)]
         if monitor_event {
             tracing::debug!("monitors: display-change event received");

@@ -163,9 +163,9 @@ mod win {
         EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor,
         GetForegroundWindow, GetIconInfo, GetMessageW, GetWindowLongPtrW, GetWindowTextLengthW,
         GetWindowTextW, GetWindowThreadProcessId, HICON, ICONINFO, IsWindowVisible, MSG,
-        PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE,
-        WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASSW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_POPUP,
+        PostMessageW, PostQuitMessage, RegisterClassW, TranslateMessage, UnregisterClassW,
+        WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     };
     use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -204,16 +204,20 @@ mod win {
             });
             let (event_tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::channel();
+            let (ack_tx, ack_rx) = mpsc::channel::<()>();
             let thread = std::thread::Builder::new()
                 .name("cdo-process".to_owned())
-                .spawn(move || run_thread(shared, event_tx, ready_tx))
+                .spawn(move || run_thread(shared, event_tx, ready_tx, ack_rx))
                 .ok()?;
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Some(hwnd)) => Some(Self {
-                    hwnd: HWND(hwnd as *mut c_void),
-                    rx,
-                    thread: Some(thread),
-                }),
+                Ok(Some(hwnd)) => {
+                    ack_tx.send(()).ok()?;
+                    Some(Self {
+                        hwnd: HWND(hwnd as *mut c_void),
+                        rx,
+                        thread: Some(thread),
+                    })
+                }
                 _ => None,
             }
         }
@@ -330,6 +334,7 @@ mod win {
         shared: Arc<Shared>,
         events: Sender<ProcessEvent>,
         ready_tx: Sender<Option<isize>>,
+        ack_rx: Receiver<()>,
     ) {
         let class_name = format!("CDO_ProcessWatcher-{}", std::process::id());
         let class_wide = wide_null(&class_name);
@@ -403,7 +408,7 @@ mod win {
         PROCESS_STATE.with(|cell| {
             *cell.borrow_mut() = Some(ThreadState { shared, events });
         });
-        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() || ack_rx.recv().is_err() {
             // SAFETY: hook was installed on this thread; remove before exit.
             unsafe {
                 let _ = UnhookWinEvent(hook);
@@ -512,17 +517,21 @@ mod win {
         pub(super) fn start(wake: Box<dyn Fn() + Send + Sync>) -> Option<Self> {
             let (tx, rx) = mpsc::channel();
             let (ready_tx, ready_rx) = mpsc::channel();
+            let (ack_tx, ack_rx) = mpsc::channel::<()>();
             let wake: Arc<dyn Fn() + Send + Sync> = Arc::from(wake);
             let thread = std::thread::Builder::new()
                 .name("cdo-window-events".to_owned())
-                .spawn(move || run_window_watch_thread(tx, wake, ready_tx))
+                .spawn(move || run_window_watch_thread(tx, wake, ready_tx, ack_rx))
                 .ok()?;
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Some(hwnd)) => Some(Self {
-                    hwnd: HWND(hwnd as *mut c_void),
-                    rx,
-                    thread: Some(thread),
-                }),
+                Ok(Some(hwnd)) => {
+                    ack_tx.send(()).ok()?;
+                    Some(Self {
+                        hwnd: HWND(hwnd as *mut c_void),
+                        rx,
+                        thread: Some(thread),
+                    })
+                }
                 _ => None,
             }
         }
@@ -603,6 +612,7 @@ mod win {
         events: Sender<()>,
         wake: Arc<dyn Fn() + Send + Sync>,
         ready_tx: Sender<Option<isize>>,
+        ack_rx: Receiver<()>,
     ) {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -649,6 +659,10 @@ mod win {
             Err(error) => {
                 tracing::error!("window watcher: CreateWindowExW failed: {error}");
                 let _ = ready_tx.send(None);
+                // SAFETY: class was registered on this thread above.
+                unsafe {
+                    let _ = UnregisterClassW(PCWSTR::from_raw(class_wide.as_ptr()), Some(instance));
+                }
                 return;
             }
         };
@@ -672,13 +686,17 @@ mod win {
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
+            // SAFETY: class was registered on this thread above.
+            unsafe {
+                let _ = UnregisterClassW(PCWSTR::from_raw(class_wide.as_ptr()), Some(instance));
+            }
             let _ = ready_tx.send(None);
             return;
         }
         WINDOW_WATCH_STATE.with(|cell| {
             *cell.borrow_mut() = Some(WindowWatchState { events, wake });
         });
-        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() || ack_rx.recv().is_err() {
             // SAFETY: hook was installed on this thread; remove before exit.
             unsafe {
                 let _ = UnhookWinEvent(hook);
@@ -689,6 +707,10 @@ mod win {
             // SAFETY: window is ours on this thread.
             unsafe {
                 let _ = DestroyWindow(hwnd);
+            }
+            // SAFETY: class was registered on this thread above.
+            unsafe {
+                let _ = UnregisterClassW(PCWSTR::from_raw(class_wide.as_ptr()), Some(instance));
             }
             return;
         }
@@ -717,6 +739,11 @@ mod win {
         WINDOW_WATCH_STATE.with(|cell| {
             cell.borrow_mut().take();
         });
+        // SAFETY: class was registered on this thread and its window is gone
+        // (WM_CLOSE destroyed it before quitting the message loop).
+        unsafe {
+            let _ = UnregisterClassW(PCWSTR::from_raw(class_wide.as_ptr()), Some(instance));
+        }
     }
 
     // ---------------------------------------------------------------------

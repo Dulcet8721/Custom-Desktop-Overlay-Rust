@@ -137,10 +137,29 @@ struct Profile {
     offset_x: i32,
     offset_y: i32,
     scale: f32,
+    /// Bumped when this profile's image is re-picked/reloaded so the overlay
+    /// re-reads the file even when the path is unchanged.
+    reload_token: u64,
 }
 
 fn profile_id_valid(id: ProfileId) -> bool {
     id.get() >= 1 && id.get() <= ProfileId::MAX_VALUE
+}
+
+fn clamp_profile_offsets(
+    offset_x: i32,
+    offset_y: i32,
+    monitors: &[MonitorInfo],
+    monitor: usize,
+) -> (i32, i32) {
+    let (width, height) = monitors
+        .get(monitor)
+        .map(|monitor| (monitor.width, monitor.height))
+        .unwrap_or((2560, 1440));
+    (
+        geometry::clamp_offset(offset_x, width),
+        geometry::clamp_offset(offset_y, height),
+    )
 }
 
 fn next_free_profile_id(start: ProfileId, used: impl Fn(ProfileId) -> bool) -> ProfileId {
@@ -210,7 +229,6 @@ pub struct SettingsUi {
     config_path: Option<PathBuf>,
     renderer: config::RendererConfig,
     config_saved: bool,
-    overlay_reload_token: u64,
     /// Modal list of running processes waiting for the user's choice.
     process_picker: Option<ProfilePicker>,
     /// Duplicate process-binding rejection, keyed by target profile id.
@@ -285,11 +303,14 @@ impl SettingsUi {
                 .as_ref()
                 .and_then(|id| {
                     monitors.iter().position(|monitor| {
-                        config::short_monitor_id(monitor.id.as_str()) == id.as_str()
+                        config::short_monitor_id(monitor.id.as_str())
+                            == config::short_monitor_id(id.as_str())
                     })
                 })
                 .unwrap_or(0);
 
+            let (offset_x, offset_y) =
+                clamp_profile_offsets(profile.offset_x, profile.offset_y, &monitors, monitor);
             profiles.push(Profile {
                 id,
                 name,
@@ -299,9 +320,10 @@ impl SettingsUi {
                     .as_deref()
                     .and_then(profile_switch::normalize_process_name),
                 monitor,
-                offset_x: profile.offset_x,
-                offset_y: profile.offset_y,
+                offset_x,
+                offset_y,
                 scale: sanitize_scale(profile.scale),
+                reload_token: 0,
             });
         }
 
@@ -416,7 +438,6 @@ impl SettingsUi {
             config_path,
             renderer: config.renderer.clone(),
             config_saved: false,
-            overlay_reload_token: 0,
             process_picker: None,
             process_binding_error: None,
             previews_enabled: config.general.previews,
@@ -464,6 +485,14 @@ impl SettingsUi {
         let old = std::mem::replace(&mut self.monitors, new);
         for profile in &mut self.profiles {
             profile.monitor = cdo_platform::remap_index(&old, &self.monitors, profile.monitor);
+            let (offset_x, offset_y) = clamp_profile_offsets(
+                profile.offset_x,
+                profile.offset_y,
+                &self.monitors,
+                profile.monitor,
+            );
+            profile.offset_x = offset_x;
+            profile.offset_y = offset_y;
         }
         self.monitor_selection =
             cdo_platform::remap_index(&old, &self.monitors, self.monitor_selection);
@@ -526,12 +555,14 @@ impl SettingsUi {
         };
         if let Some(profile) = self.profiles.get_mut(index) {
             profile.image = Some(path.to_string_lossy().into_owned());
+            // Re-render the overlay even when the same file was picked again,
+            // without touching the reload token of the currently active profile
+            // when a different (inactive) profile is edited.
+            profile.reload_token = profile.reload_token.wrapping_add(1);
         }
         self.image_notice = None;
         self.previews.reload(path);
         self.prune_previews();
-        // Re-render the overlay even when the same file was picked again.
-        self.overlay_reload_token = self.overlay_reload_token.wrapping_add(1);
     }
 
     /// Record a rejected image choice for `profile_id` without changing it.
@@ -559,22 +590,29 @@ impl SettingsUi {
                 offset_y: 0,
                 scale: 1.0,
                 visible: false,
-                reload_token: self.overlay_reload_token,
+                reload_token: 0,
             };
         };
+        let monitor = self.monitors.get(profile.monitor);
+        let (offset_x, offset_y) = clamp_profile_offsets(
+            profile.offset_x,
+            profile.offset_y,
+            &self.monitors,
+            profile.monitor,
+        );
         OverlayRequest {
             image: self.resolve_image_path(profile),
-            monitor: self.monitors.get(profile.monitor).map(|monitor| RectI {
+            monitor: monitor.map(|monitor| RectI {
                 x: monitor.x,
                 y: monitor.y,
                 width: monitor.width,
                 height: monitor.height,
             }),
-            offset_x: profile.offset_x,
-            offset_y: profile.offset_y,
+            offset_x,
+            offset_y,
             scale: profile.scale,
             visible: !self.hide_overlay,
-            reload_token: self.overlay_reload_token,
+            reload_token: profile.reload_token,
         }
     }
 

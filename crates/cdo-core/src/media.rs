@@ -247,12 +247,15 @@ pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>, MediaError> {
 }
 
 fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), MediaError> {
-    let info = probe(path)?;
+    let _ = probe(path)?;
     let bytes = read_limited(path)?;
+    let bytes_len = bytes.len() as u64;
 
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|error| MediaError::DetectFormat(error.to_string()))?;
+    let format = reader.format().ok_or(MediaError::UnknownFormat)?;
+    validate_format(format)?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
@@ -273,8 +276,8 @@ fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), MediaError
         ImageInfo {
             width,
             height,
-            format: info.format,
-            bytes: info.bytes,
+            format: format_name(format),
+            bytes: bytes_len,
             animation: None,
         },
         rgba,

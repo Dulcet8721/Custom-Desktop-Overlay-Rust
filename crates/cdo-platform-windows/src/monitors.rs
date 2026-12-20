@@ -83,7 +83,7 @@ mod win {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::mem::size_of;
-    use std::sync::mpsc::{self, Sender};
+    use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 
     use windows_sys::Win32::Devices::Display::{
@@ -141,16 +141,20 @@ mod win {
 
     pub fn start(tx: Sender<()>, wake: Box<dyn Fn() + Send + Sync>) -> Option<Shutdown> {
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (ack_tx, ack_rx) = mpsc::channel::<()>();
         let thread = std::thread::Builder::new()
             .name("cdo-monitor-events".to_owned())
-            .spawn(move || run_message_loop(tx, wake, ready_tx))
+            .spawn(move || run_message_loop(tx, wake, ready_tx, ack_rx))
             .ok()?;
 
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Some(hwnd)) => Some(Shutdown {
-                hwnd: hwnd as HWND,
-                thread: Some(thread),
-            }),
+            Ok(Some(hwnd)) => {
+                ack_tx.send(()).ok()?;
+                Some(Shutdown {
+                    hwnd: hwnd as HWND,
+                    thread: Some(thread),
+                })
+            }
             _ => None,
         }
     }
@@ -159,6 +163,7 @@ mod win {
         tx: Sender<()>,
         wake: Box<dyn Fn() + Send + Sync>,
         ready_tx: Sender<Option<usize>>,
+        ack_rx: Receiver<()>,
     ) {
         let class_name = format!("CDO_MonitorWatcher-{}", std::process::id());
         let class_wide = wide_null(&class_name);
@@ -203,7 +208,7 @@ mod win {
         WATCHER_CONTEXT.with(|slot| {
             *slot.borrow_mut() = Some(WatcherContext { tx, wake });
         });
-        if ready_tx.send(Some(hwnd as usize)).is_err() {
+        if ready_tx.send(Some(hwnd as usize)).is_err() || ack_rx.recv().is_err() {
             WATCHER_CONTEXT.with(|slot| {
                 slot.borrow_mut().take();
             });

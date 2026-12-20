@@ -11,7 +11,9 @@ use std::io::Cursor;
 use std::path::Path;
 
 use image::AnimationDecoder;
+use image::ImageDecoder;
 use image::ImageFormat;
+use image::Limits;
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
 
@@ -70,6 +72,18 @@ pub struct GifPreviewData {
     pub delays_ms: Vec<u32>,
 }
 
+fn gif_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(crate::media::MAX_DIMENSION);
+    limits.max_image_height = Some(crate::media::MAX_DIMENSION);
+    limits.max_alloc = Some(
+        crate::media::MAX_PIXELS
+            .saturating_mul(4)
+            .saturating_add(32 * 1024 * 1024),
+    );
+    limits
+}
+
 fn normalize_delay_ms(numer: u32, denom: u32) -> u32 {
     let raw_delay_ms = numer
         .saturating_add(denom / 2)
@@ -92,12 +106,15 @@ impl DecodedGif {
 /// Decode every frame of the GIF at `path`. Single-frame GIFs are returned as
 /// one frame; callers can treat them as static images.
 pub fn decode_gif(path: &Path) -> Result<DecodedGif, MediaError> {
-    let info = crate::media::probe(path)?;
+    let _ = crate::media::probe(path)?;
     let bytes = crate::media::read_limited(path)?;
 
-    let decoder = GifDecoder::new(Cursor::new(bytes))
+    let mut decoder = GifDecoder::new(Cursor::new(bytes))
         .map_err(|error| MediaError::GifDecode(error.to_string()))?;
-    let (width, height) = (info.width, info.height);
+    decoder
+        .set_limits(gif_limits())
+        .map_err(|error| MediaError::GifDecode(error.to_string()))?;
+    let (width, height) = decoder.dimensions();
     let mut frames = Vec::new();
     let mut total_pixels: u64 = 0;
 
@@ -165,21 +182,33 @@ fn decode_gif_preview_limited(
     max_frames: usize,
     max_pixels: u64,
 ) -> Result<Option<GifPreviewData>, MediaError> {
-    let info = crate::media::probe(path)?;
+    let _ = crate::media::probe(path)?;
     let bytes = crate::media::read_limited(path)?;
-    let decoder = GifDecoder::new(Cursor::new(bytes))
+    let mut decoder = GifDecoder::new(Cursor::new(bytes))
         .map_err(|error| MediaError::GifDecode(error.to_string()))?;
-    let (width, height) = crate::media::preview_dimensions_to(info.width, info.height, max_side);
+    decoder
+        .set_limits(gif_limits())
+        .map_err(|error| MediaError::GifDecode(error.to_string()))?;
+    let (source_width, source_height) = decoder.dimensions();
+    let (width, height) =
+        crate::media::preview_dimensions_to(source_width, source_height, max_side);
+    let source_pixels = u64::from(source_width).saturating_mul(u64::from(source_height));
     let mut frames = Vec::new();
     let mut delays_ms = Vec::new();
     let mut total_pixels: u64 = 0;
+    let mut total_source_pixels: u64 = 0;
+    let mut frames_iter = decoder.into_frames();
 
-    for frame in decoder.into_frames() {
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(error) => return Err(MediaError::GifFrameDecode(error.to_string())),
+    loop {
+        let Some(frame) = frames_iter.next() else {
+            break;
         };
         if frames.len() >= max_frames {
+            return Ok(None);
+        }
+        let frame = frame.map_err(|error| MediaError::GifFrameDecode(error.to_string()))?;
+        total_source_pixels = total_source_pixels.saturating_add(source_pixels);
+        if total_source_pixels > MAX_GIF_TOTAL_PIXELS {
             return Ok(None);
         }
         total_pixels =

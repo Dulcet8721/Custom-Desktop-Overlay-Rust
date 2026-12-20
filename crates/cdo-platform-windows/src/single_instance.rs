@@ -164,20 +164,24 @@ mod win {
                 events: Mutex::new(event_tx),
             });
             let (ready_tx, ready_rx) = mpsc::channel();
+            let (ack_tx, ack_rx) = mpsc::channel::<()>();
             let thread_shared = Arc::clone(&shared);
             let class_name = class_name.to_owned();
             let thread = std::thread::Builder::new()
                 .name("cdo-instance".to_owned())
-                .spawn(move || run_thread(thread_shared, &class_name, ready_tx))
+                .spawn(move || run_thread(thread_shared, &class_name, ready_tx, ack_rx))
                 .ok()?;
 
             match ready_rx.recv_timeout(Duration::from_secs(2)) {
-                Ok(Some(hwnd)) => Some(Self {
-                    hwnd,
-                    shared,
-                    rx,
-                    thread: Some(thread),
-                }),
+                Ok(Some(hwnd)) => {
+                    ack_tx.send(()).ok()?;
+                    Some(Self {
+                        hwnd,
+                        shared,
+                        rx,
+                        thread: Some(thread),
+                    })
+                }
                 _ => None,
             }
         }
@@ -270,7 +274,12 @@ mod win {
         }
     }
 
-    fn run_thread(shared: Arc<Shared>, class_name: &str, ready_tx: Sender<Option<isize>>) {
+    fn run_thread(
+        shared: Arc<Shared>,
+        class_name: &str,
+        ready_tx: Sender<Option<isize>>,
+        ack_rx: Receiver<()>,
+    ) {
         let class_wide = wide_null(class_name);
         // SAFETY: valid module handle for this executable.
         let Ok(module) = (unsafe { GetModuleHandleW(None) }) else {
@@ -318,7 +327,7 @@ mod win {
         LISTENER.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&shared));
         });
-        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() || ack_rx.recv().is_err() {
             LISTENER.with(|cell| {
                 cell.borrow_mut().take();
             });

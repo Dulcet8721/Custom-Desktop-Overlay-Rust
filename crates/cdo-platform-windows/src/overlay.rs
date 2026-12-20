@@ -2,7 +2,7 @@
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -179,18 +179,22 @@ impl Backend {
             wake_pending: AtomicBool::new(false),
         });
         let (ready_tx, ready_rx) = mpsc::channel();
+        let (ack_tx, ack_rx) = mpsc::channel::<()>();
         let thread_mailbox = Arc::clone(&mailbox);
         let thread = std::thread::Builder::new()
             .name("cdo-overlay".to_owned())
-            .spawn(move || overlay_thread(thread_mailbox, ready_tx))
+            .spawn(move || overlay_thread(thread_mailbox, ready_tx, ack_rx))
             .ok()?;
 
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
-            Ok(Some(hwnd)) => Some(Self {
-                hwnd: HWND(hwnd as *mut c_void),
-                mailbox,
-                thread: Some(thread),
-            }),
+            Ok(Some(hwnd)) => {
+                ack_tx.send(()).ok()?;
+                Some(Self {
+                    hwnd: HWND(hwnd as *mut c_void),
+                    mailbox,
+                    thread: Some(thread),
+                })
+            }
             _ => None,
         }
     }
@@ -268,7 +272,6 @@ struct GpuOverlay {
     rtv: Option<ID3D11RenderTargetView>,
     target_size: (u32, u32),
     window_rect: Option<RectI>,
-    monitor: Option<RectI>,
     shown: bool,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
@@ -414,7 +417,6 @@ impl GpuOverlay {
             rtv: None,
             target_size: (0, 0),
             window_rect: None,
-            monitor: None,
             shown: false,
             vs,
             ps,
@@ -444,14 +446,6 @@ impl GpuOverlay {
         if monitor.width <= 0 || monitor.height <= 0 {
             self.hide();
             return false;
-        }
-
-        // Moving to another monitor changes where the window lives; hide it
-        // first so the previous frame never flashes at the new location while
-        // the new image is being decoded and the window is being moved.
-        if self.monitor != Some(monitor) {
-            self.hide();
-            self.monitor = Some(monitor);
         }
 
         let needs_upload = self
@@ -669,10 +663,13 @@ impl GpuOverlay {
         }
         // SAFETY: `hwnd` belongs to this thread; a single timer id drives GIF
         // frame advances while the overlay is visible.
-        unsafe {
-            let _ = SetTimer(Some(self.hwnd), TIMER_GIF_ID, delay_ms.max(10), None);
+        let timer = unsafe { SetTimer(Some(self.hwnd), TIMER_GIF_ID, delay_ms.max(10), None) };
+        if timer == 0 {
+            tracing::error!("overlay: SetTimer failed to start GIF animation");
+            self.animation_timer = false;
+        } else {
+            self.animation_timer = true;
         }
-        self.animation_timer = true;
     }
 
     fn stop_animation_timer(&mut self) {
@@ -730,8 +727,10 @@ impl GpuOverlay {
             return;
         }
         // SAFETY: re-arms the same timer id for the next frame's delay.
-        unsafe {
-            let _ = SetTimer(Some(self.hwnd), TIMER_GIF_ID, delay.max(10), None);
+        let timer = unsafe { SetTimer(Some(self.hwnd), TIMER_GIF_ID, delay.max(10), None) };
+        if timer == 0 {
+            tracing::error!("overlay: SetTimer failed to arm the next GIF frame");
+            self.animation_timer = false;
         }
     }
 
@@ -1007,8 +1006,10 @@ fn create_render_target(
 }
 
 fn compile_shaders() -> windows::core::Result<(Vec<u8>, Vec<u8>)> {
-    let vertex = compile_shader(VERTEX_SHADER, c"VSMain", c"vs_5_0")?;
-    let pixel = compile_shader(PIXEL_SHADER, c"PSMain", c"ps_5_0")?;
+    // Shader Model 4.0 works on both D3D feature levels 10_0 and 11_0
+    // (the shader uses no SM5-only features), so the FL10 fallback is real.
+    let vertex = compile_shader(VERTEX_SHADER, c"VSMain", c"vs_4_0")?;
+    let pixel = compile_shader(PIXEL_SHADER, c"PSMain", c"ps_4_0")?;
     Ok((vertex, pixel))
 }
 
@@ -1256,7 +1257,7 @@ impl Drop for DirWatcher {
     }
 }
 
-fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
+fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>, ack_rx: Receiver<()>) {
     let Some(hwnd) = create_overlay_window() else {
         let _ = ready_tx.send(None);
         return;
@@ -1274,10 +1275,13 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
             return;
         }
     };
-    if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+    // Wait for the owner to confirm it accepted the handle; if the receiver
+    // dropped/timed out (before or after send), clean up instead of running
+    // without an owner.
+    if ready_tx.send(Some(hwnd.0 as isize)).is_err() || ack_rx.recv().is_err() {
         drop(gpu);
-        // SAFETY: window was created on this thread and the receiver dropped
-        // after the startup timeout; clean up instead of entering the loop.
+        // SAFETY: window was created on this thread; clean up instead of
+        // entering the message loop.
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
@@ -1363,8 +1367,11 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
         if directory_changed {
             let rearmed = watcher.as_mut().is_some_and(DirWatcher::rearm);
             if !rearmed {
+                // The watched directory may have disappeared or become
+                // inaccessible; drop the watcher and let apply_and_manage_watcher
+                // re-arm on the nearest existing ancestor for the same request.
+                tracing::warn!("overlay: directory watcher could not re-arm; retrying");
                 watcher = None;
-                continue;
             }
             if let Some(request) = last_request.clone() {
                 apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
