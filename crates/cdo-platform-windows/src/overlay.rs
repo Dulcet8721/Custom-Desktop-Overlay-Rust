@@ -595,17 +595,18 @@ impl GpuOverlay {
                 height: window_height as f32,
             });
             let presented = match (self.rtv.as_ref(), self.image.as_ref()) {
-                (Some(rtv), Some(image)) => self.render(
+                (Some(rtv), Some(image)) => Some(self.render(
                     rtv,
                     image,
                     &constants,
                     window_width as f32,
                     window_height as f32,
-                ),
-                _ => {
-                    self.hide();
-                    return false;
-                }
+                )),
+                _ => None,
+            };
+            let Some(presented) = presented else {
+                self.clear_resources();
+                return false;
             };
             if let Err(error) = presented {
                 tracing::error!("overlay: present failed: {error}");
@@ -674,21 +675,18 @@ impl GpuOverlay {
             }
         }
         self.rtv = None;
-        if self.swapchain.is_some() {
-            // SAFETY: `visual` and `dcomp` are valid COM objects on this
-            // thread; detach the swap chain before dropping the last local
-            // reference so DirectComposition releases it too.
-            // SAFETY: `visual` is a valid COM object owned by this struct.
-            unsafe {
-                let _ = self.visual.SetContent(None::<&windows::core::IUnknown>);
-            }
-            // SAFETY: `dcomp` is a valid composition device; Commit applies the
-            // detached-content change on this thread.
-            unsafe {
-                let _ = self.dcomp.Commit();
-            }
-            self.swapchain = None;
+        // SAFETY: `visual` is a valid COM object owned by this struct.
+        // Detach content unconditionally: ensure_target may have set it and
+        // then failed before storing `self.swapchain` locally.
+        unsafe {
+            let _ = self.visual.SetContent(None::<&windows::core::IUnknown>);
         }
+        // SAFETY: `dcomp` is a valid composition device; Commit applies the
+        // detached-content change on this thread.
+        unsafe {
+            let _ = self.dcomp.Commit();
+        }
+        self.swapchain = None;
         self.target_size = (0, 0);
         self.window_rect = None;
     }
@@ -755,11 +753,17 @@ impl GpuOverlay {
                 total_bytes,
             );
         }
-        if let (Some(rtv), Some(image)) = (self.rtv.as_ref(), self.image.as_ref())
-            && let Err(error) = self.render(rtv, image, &view.constants, view.width, view.height)
+        let presented = match (self.rtv.as_ref(), self.image.as_ref()) {
+            (Some(rtv), Some(image)) => {
+                Some(self.render(rtv, image, &view.constants, view.width, view.height))
+            }
+            _ => None,
+        };
+        if let Some(presented) = presented
+            && let Err(error) = presented
         {
             tracing::error!("overlay: GIF present failed: {error}");
-            self.hide();
+            self.clear_resources();
             return;
         }
         // SAFETY: re-arms the same timer id for the next frame's delay.
