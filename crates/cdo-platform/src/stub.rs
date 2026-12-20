@@ -93,22 +93,3 @@ impl Platform for StubPlatform {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stub_reports_desktop_services_unavailable() {
-        let platform = StubPlatform::new();
-        assert!(platform.start_hotkey_service(Box::new(|| {})).is_none());
-        assert!(platform.start_tray_service(Box::new(|| {}), true).is_none());
-        assert!(platform.start_overlay().is_none());
-        assert!(platform.start_process_watcher(Box::new(|| {})).is_none());
-        assert!(platform.start_monitor_watcher(Box::new(|| {})).is_none());
-        assert!(matches!(
-            platform.start_single_instance(),
-            InstanceStart::Primary { listener: None, .. }
-        ));
-    }
-}

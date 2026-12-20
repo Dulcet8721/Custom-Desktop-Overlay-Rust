@@ -287,7 +287,16 @@ impl SettingsUi {
         let list_height = PROCESS_PICKER_VISIBLE_ROWS as f32 * ROW_HEIGHT
             + (PROCESS_PICKER_VISIBLE_ROWS - 1) as f32 * PROCESS_PICKER_ROW_SPACING;
         let wheel_multiplier = (ROW_HEIGHT + PROCESS_PICKER_ROW_SPACING) / 40.0;
-        let response = egui::Modal::new(egui::Id::unique("process_picker_modal")).show(ctx, |ui| {
+        // Center the modal between the tab and footer separators instead of
+        // the full 400x400 window (their midpoint is ~2.5 px below window
+        // center), which gives equal spacing above and below the popup.
+        const MODAL_CENTER_OFFSET_Y: f32 = 2.5;
+        let modal_id = egui::Id::unique("process_picker_modal");
+        let modal_area = egui::Modal::default_area(modal_id).anchor(
+            egui::Align2::CENTER_CENTER,
+            vec2(0.0, MODAL_CENTER_OFFSET_Y),
+        );
+        let response = egui::Modal::new(modal_id).area(modal_area).show(ctx, |ui| {
             ui.set_width(340.0);
             ui.label(RichText::new("Choose running process").size(13.0).strong());
             ui.label(
@@ -299,32 +308,50 @@ impl SettingsUi {
                 .color(GRAY),
             );
             ui.add_space(4.0);
-            if picker.choices.is_empty() {
-                ui.label(RichText::new("No running window processes found.").color(GRAY));
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(list_height)
-                    .animated(false)
-                    .wheel_scroll_multiplier(vec2(1.0, wheel_multiplier))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        scroll_sides(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = PROCESS_PICKER_ROW_SPACING;
-                            for (index, choice) in picker.choices.iter().enumerate() {
-                                let texture = picker.icon_textures.get(&choice.exe);
-                                let owner = used_by[index].as_deref();
-                                let clicked = ui
-                                    .push_id(("process_picker_row", choice.exe.as_str()), |ui| {
-                                        process_picker_row(ui, choice, texture, owner)
-                                    })
-                                    .inner;
-                                if clicked {
-                                    chosen = Some(choice.exe.clone());
-                                }
-                            }
+            // Same subtle 1 px frame as the profile list in Profiles.
+            egui::Frame::NONE
+                .stroke(Stroke::new(
+                    1.0,
+                    ui.visuals().widgets.noninteractive.bg_stroke.color,
+                ))
+                .corner_radius(3)
+                .inner_margin(2)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    if picker.choices.is_empty() {
+                        ui.allocate_ui(vec2(ui.available_width(), list_height), |ui| {
+                            ui.centered_and_justified(|ui| {
+                                ui.label(
+                                    RichText::new("No running window processes found.").color(GRAY),
+                                );
+                            });
                         });
-                    });
-            }
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .max_height(list_height)
+                            .animated(false)
+                            .wheel_scroll_multiplier(vec2(1.0, wheel_multiplier))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                scroll_sides(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = PROCESS_PICKER_ROW_SPACING;
+                                    for (index, choice) in picker.choices.iter().enumerate() {
+                                        let texture = picker.icon_textures.get(&choice.exe);
+                                        let owner = used_by[index].as_deref();
+                                        let clicked = ui
+                                            .push_id(
+                                                ("process_picker_row", choice.exe.as_str()),
+                                                |ui| process_picker_row(ui, choice, texture, owner),
+                                            )
+                                            .inner;
+                                        if clicked {
+                                            chosen = Some(choice.exe.clone());
+                                        }
+                                    }
+                                });
+                            });
+                    }
+                });
             ui.add_space(4.0);
             if ui
                 .add_sized([ui.available_width(), 24.0], egui::Button::new("Cancel"))

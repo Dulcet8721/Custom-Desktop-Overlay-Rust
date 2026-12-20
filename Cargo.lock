@@ -596,20 +596,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cdo-bench"
-version = "0.1.0"
-dependencies = [
- "cdo-app",
- "cdo-core",
- "cdo-platform",
- "cdo-platform-windows",
- "cdo-ui",
- "eframe",
- "windows",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "cdo-core"
 version = "0.1.0"
 dependencies = [

@@ -56,26 +56,6 @@ pub struct App {
 }
 
 impl App {
-    /// Benchmark constructor: settings UI only, no tray/hotkeys/overlay.
-    #[allow(dead_code)]
-    pub fn new(
-        cc: &eframe::CreationContext<'_>,
-        renderer: String,
-        frame_cap: FrameCap,
-        platform: PlatformHandle,
-    ) -> Self {
-        Self::build(
-            cc,
-            renderer,
-            frame_cap,
-            platform,
-            AppConfig::first_run(),
-            None,
-            false,
-            None,
-        )
-    }
-
     /// Production constructor with persisted config and single-instance hook.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_config(
@@ -620,6 +600,17 @@ impl App {
         } else {
             self.show_settings_window(ctx);
         }
+    }
+
+    /// Toggle the overlay visibility flag; the next logic pass publishes the
+    /// updated [`OverlayRequest`] to the overlay service.
+    pub fn toggle_overlay_visibility(&mut self) {
+        self.ui.toggle_overlay_visibility();
+    }
+
+    /// Ask the event loop to save the configuration and exit.
+    pub fn request_quit(&mut self, ctx: &egui::Context) {
+        self.quit_app(ctx);
     }
 
     fn quit_app(&mut self, ctx: &egui::Context) {

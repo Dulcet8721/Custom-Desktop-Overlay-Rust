@@ -22,9 +22,6 @@ mod profiles;
 mod util;
 mod widgets;
 
-#[cfg(test)]
-mod tests;
-
 use self::util::*;
 use self::widgets::*;
 

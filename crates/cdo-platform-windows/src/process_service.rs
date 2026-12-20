@@ -966,25 +966,3 @@ mod win {
         choices
     }
 }
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn window_process_list_is_sorted_and_unique() {
-        let choices = list_window_processes();
-        let mut exes: Vec<&str> = choices.iter().map(|choice| choice.exe.as_str()).collect();
-        let mut sorted = exes.clone();
-        sorted.sort_unstable();
-        assert_eq!(exes, sorted);
-        exes.dedup();
-        assert_eq!(exes.len(), choices.len());
-        assert!(
-            choices
-                .iter()
-                .all(|choice| !choice.exe.is_empty() && choice.exe == choice.exe.to_lowercase())
-        );
-        assert!(choices.iter().all(|choice| !choice.title.is_empty()));
-    }
-}

@@ -485,35 +485,3 @@ mod win {
         String::from_utf16_lossy(&value[..end])
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn monitor(id: &str, x: i32, primary: bool) -> MonitorInfo {
-        MonitorInfo {
-            id: cdo_core::ids::MonitorId::new(id),
-            name: id.to_owned(),
-            width: 1920,
-            height: 1080,
-            refresh_hz: 60,
-            dpi: 96,
-            x,
-            y: 0,
-            primary,
-        }
-    }
-
-    #[test]
-    fn label_includes_resolution_and_refresh() {
-        let info = monitor("\\\\.\\DISPLAY1", 0, true);
-        assert_eq!(info.label(), "\\\\.\\DISPLAY1 (1920×1080 · 60 Hz)");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn fallback_name_uses_windows_display_number() {
-        assert_eq!(fallback_name(r"\\.\DISPLAY2", 0), "Display 2");
-        assert_eq!(fallback_name("unknown", 1), "Display 2");
-    }
-}

@@ -458,6 +458,7 @@ impl GpuOverlay {
             .image
             .as_ref()
             .is_none_or(|image| image.path != path || image.reload_token != request.reload_token);
+        let mut uploaded_new_image = false;
         if needs_upload {
             self.image = None;
             self.stop_animation_timer();
@@ -509,6 +510,7 @@ impl GpuOverlay {
                     });
                     self.image_generation = self.image_generation.wrapping_add(1);
                     self.drawn = None;
+                    uploaded_new_image = true;
                 }
                 Err(error) => {
                     tracing::error!("overlay: texture upload failed: {error}");
@@ -530,16 +532,14 @@ impl GpuOverlay {
             return false;
         }
 
-        // The window (and its swap chain) is created once at twice the source
-        // image size — the maximum possible scaled size. Scaling then only
-        // changes the quad drawn inside the existing swap chain: no window
-        // resize and no swap-chain reallocation while a scale slider moves.
-        // The window is centered on the monitor + offset, so changing the
-        // offset just moves the window and the scaled image stays centered in
-        // it (no redraw at all when only the offset/monitor changed). DXGI
-        // swap chains are capped at 16384 px per side.
-        let window_width = image_width.saturating_mul(2).min(16_384);
-        let window_height = image_height.saturating_mul(2).min(16_384);
+        // Size the window and its swap chain to the currently scaled image
+        // instead of reserving a permanent 2x source-size surface. This keeps
+        // VRAM proportional to what is actually shown; changing scale resizes
+        // the swap chain once, while changing only the offset/monitor still
+        // moves the window without redrawing or reallocating. DXGI swap chains
+        // are capped at 16384 px per side.
+        let window_width = (scaled_w as u32).clamp(1, 16_384);
+        let window_height = (scaled_h as u32).clamp(1, 16_384);
         let (window_x, window_y) = geometry::overlay_origin_for_size(
             monitor,
             window_width as i32,
@@ -553,12 +553,14 @@ impl GpuOverlay {
             width: window_width as i32,
             height: window_height as i32,
         };
-        // A new source size needs a new window/swap-chain size; hide first so
-        // the old frame never flashes in the new geometry.
+        // A new image with a different size hides the old frame before the
+        // window/swap-chain resize so it never flashes in the new geometry.
+        // Scale changes happen while dragging the slider, so the visible window
+        // is resized in place and immediately redrawn instead of blinking.
         let size_changed = self.window_rect.is_some_and(|rect| {
             rect.width != window_rect.width || rect.height != window_rect.height
         });
-        if size_changed {
+        if size_changed && uploaded_new_image {
             self.hide();
         }
         if let Err(error) = self.ensure_target(window_rect) {

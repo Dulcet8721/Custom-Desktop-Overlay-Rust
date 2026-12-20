@@ -1,4 +1,4 @@
-//! Safe platform boundary: traits, DTOs, a stub and a fake implementation.
+//! Safe platform boundary: traits, DTOs and a portable stub implementation.
 //!
 //! Every OS-specific crate (for example `cdo-platform-windows`) implements
 //! these traits behind a safe public API. The UI, domain and orchestration
@@ -6,7 +6,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-mod fake;
 mod hotkey;
 mod instance;
 mod monitor;
@@ -16,7 +15,6 @@ mod process;
 mod stub;
 mod tray;
 
-pub use fake::FakePlatform;
 pub use hotkey::{HotkeyBinding, HotkeyEvent, HotkeyService, RegistrationError};
 pub use instance::{InstanceEvent, InstanceGuard, InstanceListener, InstanceStart};
 pub use monitor::{MonitorInfo, MonitorWatcher, remap_index};

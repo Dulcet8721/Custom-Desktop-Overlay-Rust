@@ -561,6 +561,9 @@ impl SettingsUi {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
+            if response.secondary_clicked() || response.double_clicked() || response.clicked() {
+                response.request_focus();
+            }
             if response.secondary_clicked() {
                 *action = Some(ProfileAction::Select(index));
             }
@@ -568,6 +571,19 @@ impl SettingsUi {
                 *action = Some(ProfileAction::Activate(index));
             } else if response.clicked() {
                 *action = Some(ProfileAction::Select(index));
+            }
+            // Delete removes the focused profile row just like the context
+            // menu item, but only while the row itself owns keyboard focus
+            // and no popup/drag/text input is using the key.
+            if response.has_focus()
+                && ui.input(|input| {
+                    input.key_pressed(egui::Key::Delete) && input.modifiers == egui::Modifiers::NONE
+                })
+                && !egui::Popup::is_any_open(ui.ctx())
+                && !egui::DragAndDrop::has_any_payload(ui.ctx())
+                && !ui.ctx().egui_wants_keyboard_input()
+            {
+                *action = Some(ProfileAction::Remove(index));
             }
 
             if (name_truncated || subtitle_truncated) && profile_tooltips_ready(ui, &response) {

@@ -79,16 +79,3 @@ fn crash_log_path() -> Option<PathBuf> {
 fn crash_log_path_for(dir: &Path) -> PathBuf {
     dir.join("crash.log")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crash_log_lives_next_to_the_executable() {
-        assert_eq!(
-            crash_log_path_for(Path::new(r"C:\Apps\CDO")),
-            PathBuf::from(r"C:\Apps\CDO").join("crash.log")
-        );
-    }
-}

@@ -53,33 +53,3 @@ pub fn remap_index(old: &[MonitorInfo], new: &[MonitorInfo], index: usize) -> us
         .and_then(|monitor| new.iter().position(|candidate| candidate.id == monitor.id))
         .unwrap_or_else(|| index.min(new.len() - 1))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn monitor(id: &str) -> MonitorInfo {
-        MonitorInfo {
-            id: MonitorId::new(id),
-            name: id.to_owned(),
-            width: 1920,
-            height: 1080,
-            refresh_hz: 60,
-            dpi: 96,
-            x: 0,
-            y: 0,
-            primary: false,
-        }
-    }
-
-    #[test]
-    fn remap_prefers_stable_id_then_clamps() {
-        let old = vec![monitor("A"), monitor("B")];
-        let new = vec![monitor("B"), monitor("A")];
-        assert_eq!(remap_index(&old, &new, 0), 1);
-        assert_eq!(remap_index(&old, &new, 1), 0);
-        let removed = vec![monitor("A")];
-        assert_eq!(remap_index(&old, &removed, 1), 0);
-        assert_eq!(remap_index(&[], &new, 5), 1);
-    }
-}

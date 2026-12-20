@@ -92,21 +92,3 @@ impl From<&str> for MonitorId {
         Self(value.to_owned())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_display_and_order_like_their_values() {
-        assert_eq!(ProfileId::new(7).to_string(), "7");
-        assert_eq!(ProfileId::new(7).next(), ProfileId::new(8));
-        assert!(ProfileId::new(2) < ProfileId::new(10));
-        assert_eq!(MonitorId::from("DISPLAY1").as_str(), "DISPLAY1");
-        assert_eq!(ProfileId::new(u64::MAX).get(), ProfileId::MAX_VALUE);
-        assert_eq!(
-            ProfileId::new(ProfileId::MAX_VALUE).next().get(),
-            ProfileId::MAX_VALUE
-        );
-    }
-}

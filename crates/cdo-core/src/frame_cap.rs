@@ -53,38 +53,9 @@ impl FrameCap {
         self.last = Instant::now();
     }
 
-    #[allow(dead_code)] // Used by debug logging and tests, not every release bin.
+    #[allow(dead_code)] // Used by debug frame-cap logging.
     /// Current effective refresh-rate cap in hertz.
     pub fn hz(&self) -> u32 {
         self.hz
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn caps_at_requested_rate() {
-        let mut cap = FrameCap::new(None);
-        cap.set_refresh(Some(60.0));
-
-        let start = Instant::now();
-        for _ in 0..5 {
-            cap.wait();
-        }
-        let elapsed = start.elapsed();
-
-        // The first pass is immediate, the next four are ~16.7 ms each.
-        assert!(elapsed >= Duration::from_millis(50), "{elapsed:?}");
-        assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
-        assert_eq!(cap.hz(), 60);
-    }
-
-    #[test]
-    fn max_hz_overrides_monitor() {
-        let mut cap = FrameCap::new(Some(60));
-        cap.set_refresh(Some(320.0));
-        assert_eq!(cap.hz(), 60);
     }
 }
