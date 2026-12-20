@@ -128,31 +128,26 @@ C++-версии (`-static`), но системные DLL (`kernel32`, `user32`,
 
 ## Библиотеки (crates)
 
-Версии не фиксируем вручную: после установки Rust добавляем через `cargo add`,
-чтобы получить совместимые актуальные версии.
+Фактический набор зависимостей workspace (`Cargo.toml` / `Cargo.lock`):
 
-| Crate | Зачем | Обязательность |
+| Crate | Зачем | Где используется |
 |---|---|---|
-| `windows` | Win32, COM, D3D11, DXGI, D2D, DComp, DirectWrite, WIC | 100% |
-| `eframe` + `egui` | Окно настроек, контролы, превью | 100% в выбранном стеке |
-| `image` | PNG/JPEG/WebP, декодирование и ресайз | 100% |
-| `gif` | Кадры, задержки, disposal-режимы GIF | 100%, если нужен GIF |
-| `serde` + `toml` | Конфиг и миграция | 100% |
-| `tracing` + `tracing-subscriber` | Логи в файл | 100% |
-| `anyhow` + `thiserror` | Ошибки и контекст | 100% |
-| `crossbeam-channel` | Команды между UI/render/decode потоками | 100% (можно std mpsc) |
-| `tray-icon` | Иконка в трее и меню | 100% (или raw Win32) |
-| `global-hotkey` | Глобальные горячие клавиши | 100% (или raw Win32) |
-| `embed-resource` | Иконка и манифест в exe (build-dependency) | 100% для нормального exe |
-| `single-instance` | Один экземпляр приложения | Рекомендуется (или raw Win32) |
-| `rfd` | Нативные диалоги выбора файлов | Рекомендуется (или raw Win32) |
-| `bytemuck` | Пиксельные буферы без лишних копий | Рекомендуется |
-| `directories` | Пути AppData, если не portable | Опционально |
-| `slint` | Альтернатива egui для настроек | Опционально |
-| `wgpu` | Запасной рендер и будущий overlay | 100% (glow — основной) |
-| `tokio` | Асинхронный runtime | Не нужно |
-| `parking_lot` | Другой мьютекс | Не нужно, хватит std |
-| `windows-sys` | Более низкоуровневые биндинги | Не нужно вместо `windows` |
+| `windows` | Win32, COM, D3D11, DXGI, DirectComposition, UI Automation | `cdo-platform-windows` |
+| `windows-sys` | Низкоуровневые Win32-вызовы, где `windows` не даёт нужного API (PDH, мониторы, процессы) | `cdo-platform-windows`, `cdo-bench` |
+| `eframe` + `egui` + `glow` | Окно настроек, контролы, превью, основной OpenGL-рендер | `cdo-ui`, `cdo-app`, `cdo-platform-windows` (`glow`), `cdo-bench` |
+| `image` | PNG/JPEG/GIF: декодирование, ресайз, GIF-кадры | `cdo-core` |
+| `serde` + `toml` | Конфиг и сериализация | `cdo-core` |
+| `thiserror` | Типизированные ошибки библиотечных крейтов | `cdo-core`, `cdo-ui`, `cdo-app` |
+| `tracing` + `tracing-subscriber` | Логи в stderr (`CDO_LOG`), без файла | `cdo-core`, `cdo-platform`, `cdo-ui`, `cdo-app`, `cdo-platform-windows` |
+| `rfd` | Нативные диалоги выбора файлов | `cdo-platform-windows` |
+| `raw-window-handle` | Безопасная обёртка `NativeWindowHandle` для скрытого старта окна | `cdo-platform`, `cdo-platform-windows`, `cdo-app` |
+| `wgpu` (через `eframe`) | Запасной рендер (DX12/Vulkan/GL/Metal) | `cdo-app`, `cdo-bench` |
+
+Не используются: отдельные `gif`, `anyhow`, `crossbeam-channel`,
+`tray-icon`, `global-hotkey`, `single-instance`, `embed-resource`,
+`bytemuck`, `directories`, `slint`, `tokio`, `parking_lot` — трей/хоткеи/
+single instance/иконка exe реализованы через `windows`/`build.rs`, общение
+потоков — через `std::sync::mpsc`.
 
 ## Рекомендуемые, но не обязательные инструменты
 

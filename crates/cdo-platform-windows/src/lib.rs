@@ -72,7 +72,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn opengl_renderer_name(&self, gl_context: &(dyn Any + 'static)) -> Option<String> {
-        let gl = gl_context.downcast_ref::<eframe::glow::Context>()?;
+        let gl = gl_context.downcast_ref::<glow::Context>()?;
         system::opengl_renderer_name(gl)
     }
 

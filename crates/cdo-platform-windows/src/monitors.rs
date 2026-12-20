@@ -203,7 +203,16 @@ mod win {
         WATCHER_CONTEXT.with(|slot| {
             *slot.borrow_mut() = Some(WatcherContext { tx, wake });
         });
-        let _ = ready_tx.send(Some(hwnd as usize));
+        if ready_tx.send(Some(hwnd as usize)).is_err() {
+            WATCHER_CONTEXT.with(|slot| {
+                slot.borrow_mut().take();
+            });
+            // SAFETY: window is ours on this thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
 
         let mut message = MSG::default();
         // SAFETY: standard Win32 message loop on the thread that owns `hwnd`.
@@ -230,28 +239,37 @@ mod win {
         wparam: usize,
         lparam: isize,
     ) -> isize {
-        match message {
-            WM_DISPLAYCHANGE | WM_DPICHANGED => notify(),
-            WM_SETTINGCHANGE if wparam == SPI_SETWORKAREA as usize => notify(),
-            WM_CLOSE => {
-                // SAFETY: `hwnd` is the watcher window.
-                unsafe {
-                    DestroyWindow(hwnd);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match message {
+                WM_DISPLAYCHANGE | WM_DPICHANGED => notify(),
+                WM_SETTINGCHANGE if wparam == SPI_SETWORKAREA as usize => notify(),
+                WM_CLOSE => {
+                    // SAFETY: `hwnd` is the watcher window.
+                    unsafe {
+                        DestroyWindow(hwnd);
+                    }
+                    return 0;
                 }
-                return 0;
-            }
-            WM_DESTROY => {
-                // SAFETY: ends the message loop on this thread.
-                unsafe {
-                    PostQuitMessage(0);
+                WM_DESTROY => {
+                    // SAFETY: ends the message loop on this thread.
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return 0;
                 }
-                return 0;
+                _ => {}
             }
-            _ => {}
-        }
 
-        // SAFETY: default handling for all other messages.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+            // SAFETY: default handling for all other messages.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("monitors: window procedure panicked");
+                0
+            }
+        }
     }
 
     fn notify() {
@@ -375,35 +393,44 @@ mod win {
         _clip: *mut RECT,
         data: LPARAM,
     ) -> windows_sys::core::BOOL {
-        // SAFETY: `data` points to the Vec created in `list`.
-        let monitors = unsafe { &mut *(data as *mut Vec<MonitorInfo>) };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `data` points to the Vec created in `list`.
+            let monitors = unsafe { &mut *(data as *mut Vec<MonitorInfo>) };
 
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-        // SAFETY: the pointer is valid and `cbSize` describes MONITORINFOEXW.
-        if unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) } == 0 {
-            return 1;
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            // SAFETY: the pointer is valid and `cbSize` describes MONITORINFOEXW.
+            if unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) } == 0 {
+                return 1;
+            }
+
+            let rect = info.monitorInfo.rcMonitor;
+            let device_name = wide_to_string(&info.szDevice);
+            let name = friendly_name(&info.szDevice).unwrap_or_default();
+            let refresh_hz = refresh_rate(&info.szDevice);
+            let dpi = monitor_dpi(hmonitor);
+
+            monitors.push(MonitorInfo {
+                id: MonitorId::new(device_name),
+                name,
+                width: rect.right.saturating_sub(rect.left),
+                height: rect.bottom.saturating_sub(rect.top),
+                refresh_hz,
+                dpi,
+                x: rect.left,
+                y: rect.top,
+                primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+            });
+
+            1
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("monitors: monitor enumeration callback panicked");
+                1
+            }
         }
-
-        let rect = info.monitorInfo.rcMonitor;
-        let device_name = wide_to_string(&info.szDevice);
-        let name = friendly_name(&info.szDevice).unwrap_or_default();
-        let refresh_hz = refresh_rate(&info.szDevice);
-        let dpi = monitor_dpi(hmonitor);
-
-        monitors.push(MonitorInfo {
-            id: MonitorId::new(device_name),
-            name,
-            width: rect.right.saturating_sub(rect.left),
-            height: rect.bottom.saturating_sub(rect.top),
-            refresh_hz,
-            dpi,
-            x: rect.left,
-            y: rect.top,
-            primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-        });
-
-        1
     }
 
     fn friendly_name(device: &[u16]) -> Option<String> {

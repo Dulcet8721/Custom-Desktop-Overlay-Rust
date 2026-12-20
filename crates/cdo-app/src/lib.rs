@@ -337,6 +337,11 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
     let loaded = config::load(&config_path);
     if let Some(warning) = &loaded.warning {
         tracing::warn!(%warning, "config");
+        // A fallback relaunch inherits CDO_RENDERER_PLAN; the parent process
+        // already showed the same recovery warning.
+        if env::var_os("CDO_RENDERER_PLAN").is_none() {
+            platform.show_error(warning);
+        }
     }
 
     let config = loaded.config;
@@ -382,7 +387,20 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
                     .map(|choice| choice.as_str())
                     .unwrap_or("-");
                 tracing::warn!(renderer = fallback, "trying fallback renderer");
-                return relaunch_with_plan(remaining);
+                return match relaunch_with_plan(remaining) {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        tracing::error!(
+                            renderer = fallback,
+                            %error,
+                            "fallback renderer failed to start"
+                        );
+                        platform.show_error(&format!(
+                            "Не удалось запустить запасной рендер '{fallback}'.\n\n{error}"
+                        ));
+                        Err(error)
+                    }
+                };
             }
 
             platform.show_error(&format!(

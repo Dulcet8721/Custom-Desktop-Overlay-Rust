@@ -318,7 +318,16 @@ mod win {
         LISTENER.with(|cell| {
             *cell.borrow_mut() = Some(Arc::clone(&shared));
         });
-        let _ = ready_tx.send(Some(hwnd.0 as isize));
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+            LISTENER.with(|cell| {
+                cell.borrow_mut().take();
+            });
+            // SAFETY: window is ours on this thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
 
         let mut message = windows::Win32::UI::WindowsAndMessaging::MSG::default();
         loop {
@@ -348,34 +357,43 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        match message {
-            WM_APP_SHOW_SETTINGS => {
-                LISTENER.with(|cell| {
-                    let shared = cell.borrow().clone();
-                    if let Some(shared) = shared {
-                        shared.signal();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match message {
+                WM_APP_SHOW_SETTINGS => {
+                    LISTENER.with(|cell| {
+                        let shared = cell.borrow().clone();
+                        if let Some(shared) = shared {
+                            shared.signal();
+                        }
+                    });
+                    return LRESULT(0);
+                }
+                WM_CLOSE => {
+                    // SAFETY: `hwnd` belongs to this thread.
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
                     }
-                });
-                return LRESULT(0);
-            }
-            WM_CLOSE => {
-                // SAFETY: `hwnd` belongs to this thread.
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                // SAFETY: ends the message loop on this thread.
-                unsafe {
-                    PostQuitMessage(0);
+                WM_DESTROY => {
+                    // SAFETY: ends the message loop on this thread.
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
+                _ => {}
             }
-            _ => {}
+            // SAFETY: default handling for all other messages.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("single instance: window procedure panicked");
+                LRESULT(0)
+            }
         }
-        // SAFETY: default handling for all other messages.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
 }
 

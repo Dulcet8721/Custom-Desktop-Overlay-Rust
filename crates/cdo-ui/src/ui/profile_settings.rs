@@ -105,12 +105,17 @@ impl SettingsUi {
 
         let previews_enabled = self.previews_enabled;
         let image_path = self.resolve_image_path(&profile);
-        if previews_enabled && let Some(path) = &image_path {
-            // Lazy loading: only the preview of the profile open in Profile
-            // Settings is requested while this tab is visible. This variant
-            // also decodes downscaled GIF frames (for playback and for the
-            // duration / FPS shown in Image Info).
-            self.previews.request_animated(path.clone());
+        if previews_enabled {
+            self.previews.keep_animation(image_path.as_deref());
+            if let Some(path) = &image_path {
+                // Lazy loading: only the preview of the profile open in
+                // Profile Settings is requested while this tab is visible.
+                // This variant also decodes downscaled GIF frames (for playback
+                // and for the duration / FPS shown in Image Info).
+                self.previews.request_animated(path.clone());
+            }
+        } else {
+            self.previews.keep_animation(None);
         }
         let preview = if previews_enabled {
             image_path

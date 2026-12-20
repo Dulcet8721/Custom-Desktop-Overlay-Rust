@@ -96,6 +96,7 @@ mod win {
 
     const WM_APP_BINDINGS: u32 = WM_APP + 1;
     const WM_APP_TASKBAR_CLICK: u32 = WM_APP + 2;
+    const WM_APP_SHUTDOWN: u32 = WM_APP + 3;
 
     struct Shared {
         pending: Mutex<Option<Vec<HotkeyBinding>>>,
@@ -296,46 +297,51 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if code == HC_ACTION as i32 {
-            let message = wparam.0 as u32;
-            if message == WM_LBUTTONDOWN || message == WM_LBUTTONUP {
-                // SAFETY: for HC_ACTION a low-level mouse hook receives MSLLHOOKSTRUCT.
-                let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-                if message == WM_LBUTTONDOWN {
-                    let armed = foreground_is_ours() && is_taskbar_point(info.pt);
-                    TASKBAR_WATCH.with(|watch| {
-                        watch.press.set(armed.then_some((info.pt.x, info.pt.y)));
-                    });
-                } else {
-                    let press = TASKBAR_WATCH.with(|watch| watch.press.take());
-                    if let Some((x, y)) = press {
-                        // SAFETY: GetSystemMetrics has no pointer preconditions and
-                        // reads the system-wide horizontal drag threshold.
-                        let max_dx = unsafe { GetSystemMetrics(SM_CXDRAG) };
-                        // SAFETY: GetSystemMetrics has no pointer preconditions and
-                        // reads the system-wide vertical drag threshold.
-                        let max_dy = unsafe { GetSystemMetrics(SM_CYDRAG) };
-                        if (info.pt.x - x).abs() <= max_dx && (info.pt.y - y).abs() <= max_dy {
-                            TASKBAR_WATCH.with(|watch| {
-                                let hwnd = watch.hwnd.get();
-                                if hwnd != 0 {
-                                    let packed = (info.pt.x as u32 as u64)
-                                        | ((info.pt.y as u32 as u64) << 32);
-                                    // SAFETY: hidden window lives on this thread until the hook is removed.
-                                    unsafe {
-                                        let _ = PostMessageW(
-                                            Some(HWND(hwnd as *mut core::ffi::c_void)),
-                                            WM_APP_TASKBAR_CLICK,
-                                            WPARAM(0),
-                                            LPARAM(packed as isize),
-                                        );
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if code == HC_ACTION as i32 {
+                let message = wparam.0 as u32;
+                if message == WM_LBUTTONDOWN || message == WM_LBUTTONUP {
+                    // SAFETY: for HC_ACTION a low-level mouse hook receives MSLLHOOKSTRUCT.
+                    let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+                    if message == WM_LBUTTONDOWN {
+                        let armed = foreground_is_ours() && is_taskbar_point(info.pt);
+                        TASKBAR_WATCH.with(|watch| {
+                            watch.press.set(armed.then_some((info.pt.x, info.pt.y)));
+                        });
+                    } else {
+                        let press = TASKBAR_WATCH.with(|watch| watch.press.take());
+                        if let Some((x, y)) = press {
+                            // SAFETY: GetSystemMetrics has no pointer preconditions and
+                            // reads the system-wide horizontal drag threshold.
+                            let max_dx = unsafe { GetSystemMetrics(SM_CXDRAG) };
+                            // SAFETY: GetSystemMetrics has no pointer preconditions and
+                            // reads the system-wide vertical drag threshold.
+                            let max_dy = unsafe { GetSystemMetrics(SM_CYDRAG) };
+                            if (info.pt.x - x).abs() <= max_dx && (info.pt.y - y).abs() <= max_dy {
+                                TASKBAR_WATCH.with(|watch| {
+                                    let hwnd = watch.hwnd.get();
+                                    if hwnd != 0 {
+                                        let packed = (info.pt.x as u32 as u64)
+                                            | ((info.pt.y as u32 as u64) << 32);
+                                        // SAFETY: hidden window lives on this thread until the hook is removed.
+                                        unsafe {
+                                            let _ = PostMessageW(
+                                                Some(HWND(hwnd as *mut core::ffi::c_void)),
+                                                WM_APP_TASKBAR_CLICK,
+                                                WPARAM(0),
+                                                LPARAM(packed as isize),
+                                            );
+                                        }
                                     }
-                                }
-                            });
+                                });
+                            }
                         }
                     }
                 }
             }
+        }));
+        if outcome.is_err() {
+            tracing::error!("hotkeys: taskbar mouse hook panicked");
         }
         // SAFETY: chain the hook to the next handler.
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -395,7 +401,14 @@ mod win {
                 return;
             }
         };
-        let _ = ready_tx.send(Some(hwnd.0 as isize));
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+            // SAFETY: window is ours on this thread; the receiver dropped after
+            // the startup timeout, so clean up and exit without entering the loop.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
 
         TASKBAR_WATCH.with(|watch| watch.hwnd.set(hwnd.0 as isize));
         // SAFETY: module/instance and callback are valid for the lifetime of
@@ -460,6 +473,7 @@ mod win {
                         wake();
                     }
                 }
+                WM_APP_SHUTDOWN => break,
                 _ => {
                     // SAFETY: `message` was read from this thread's queue, so
                     // TranslateMessage may translate it in place.
@@ -475,28 +489,34 @@ mod win {
             }
         }
 
+        // SAFETY: remove all registrations on the registering thread while
+        // the hidden window still exists.
+        unsafe {
+            for id in registered.drain() {
+                let _ = UnregisterHotKey(Some(hwnd), id);
+            }
+        }
         if let Some(hook) = mouse_hook {
             // SAFETY: hook was installed on this thread.
             unsafe {
                 let _ = UnhookWindowsHookEx(hook);
             }
         }
-        TASKBAR_WATCH.with(|watch| {
-            watch.hwnd.set(0);
-            watch.press.set(None);
-        });
+        // Release the COM interface before CoUninitialize.
+        drop(uia);
         if com_initialized {
             // SAFETY: balances CoInitializeEx on this thread.
             unsafe {
                 CoUninitialize();
             }
         }
-
-        // SAFETY: remove all registrations on the registering thread.
+        TASKBAR_WATCH.with(|watch| {
+            watch.hwnd.set(0);
+            watch.press.set(None);
+        });
+        // SAFETY: window is ours on this thread and no longer needed.
         unsafe {
-            for id in registered.drain() {
-                let _ = UnregisterHotKey(Some(hwnd), id);
-            }
+            let _ = DestroyWindow(hwnd);
         }
     }
 
@@ -567,25 +587,37 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        match message {
-            WM_CLOSE => {
-                // SAFETY: `hwnd` belongs to this thread; WM_DESTROY posts quit.
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match message {
+                WM_CLOSE => {
+                    // Ask the message loop to clean up registrations, COM and
+                    // the hook before the window is destroyed.
+                    // SAFETY: `hwnd` belongs to this thread and stays alive
+                    // until the cleanup at the end of the loop.
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                // SAFETY: ends the message loop on this thread.
-                unsafe {
-                    PostQuitMessage(0);
+                WM_DESTROY => {
+                    // SAFETY: ends the message loop on this thread.
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
+                _ => {}
             }
-            _ => {}
+            // SAFETY: default handling for all other messages.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("hotkeys: window procedure panicked");
+                LRESULT(0)
+            }
         }
-        // SAFETY: default handling for all other messages.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
 }
 

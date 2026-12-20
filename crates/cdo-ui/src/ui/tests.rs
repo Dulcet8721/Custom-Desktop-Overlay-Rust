@@ -8,6 +8,79 @@ use super::widgets::*;
 use super::*;
 
 #[test]
+fn profile_id_allocation_wraps_after_max_and_skips_used() {
+    use std::collections::HashSet;
+
+    let used = HashSet::from([ProfileId::new(ProfileId::MAX_VALUE), ProfileId::new(1)]);
+    assert_eq!(
+        next_free_profile_id(ProfileId::new(ProfileId::MAX_VALUE), |id| used
+            .contains(&id)),
+        ProfileId::new(2)
+    );
+    assert_eq!(
+        next_free_profile_id(ProfileId::new(3), |id| used.contains(&id)),
+        ProfileId::new(3)
+    );
+}
+
+#[test]
+fn hotkey_slots_follow_profile_move_and_remove() {
+    use super::profiles::{remap_slot_after_move, remap_slot_after_remove};
+
+    assert_eq!(
+        remap_slot_after_move(HotkeySlot::Profile(0), 0, 2),
+        HotkeySlot::Profile(2)
+    );
+    assert_eq!(
+        remap_slot_after_move(HotkeySlot::Profile(1), 0, 2),
+        HotkeySlot::Profile(0)
+    );
+    assert_eq!(
+        remap_slot_after_move(HotkeySlot::Profile(2), 0, 2),
+        HotkeySlot::Profile(1)
+    );
+    assert_eq!(
+        remap_slot_after_move(HotkeySlot::Profile(0), 2, 0),
+        HotkeySlot::Profile(1)
+    );
+    assert_eq!(
+        remap_slot_after_move(HotkeySlot::Global(1), 0, 2),
+        HotkeySlot::Global(1)
+    );
+    assert_eq!(remap_slot_after_remove(HotkeySlot::Profile(1), 1), None);
+    assert_eq!(
+        remap_slot_after_remove(HotkeySlot::Profile(2), 1),
+        Some(HotkeySlot::Profile(1))
+    );
+    assert_eq!(
+        remap_slot_after_remove(HotkeySlot::Global(0), 1),
+        Some(HotkeySlot::Global(0))
+    );
+}
+
+#[test]
+fn duplicate_max_profile_ids_are_repaired_on_load() {
+    let mut config = AppConfig::first_run();
+    for name in ["First", "Second"] {
+        config.profiles.profiles.push(ProfileConfig {
+            id: ProfileId::new(ProfileId::MAX_VALUE),
+            name: name.to_owned(),
+            ..ProfileConfig::default()
+        });
+    }
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx);
+    let app = SettingsUi::new(&cc, config, None, Vec::new());
+    assert_eq!(app.profiles.len(), 2);
+    assert_ne!(app.profiles[0].id, app.profiles[1].id);
+    assert!(
+        app.profiles
+            .iter()
+            .all(|profile| profile_id_valid(profile.id))
+    );
+}
+
+#[test]
 fn profile_names_are_trimmed_and_bounded() {
     assert_eq!(sanitize_profile_name("  Work  ", 0), "Work");
     assert_eq!(sanitize_profile_name("   ", 2), "Profile 3");

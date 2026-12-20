@@ -97,35 +97,30 @@ pub fn decode_gif(path: &Path) -> Result<DecodedGif, MediaError> {
 
     let decoder = GifDecoder::new(Cursor::new(bytes))
         .map_err(|error| MediaError::GifDecode(error.to_string()))?;
-    let raw_frames = decoder
-        .into_frames()
-        .collect_frames()
-        .map_err(|error| MediaError::GifFrameDecode(error.to_string()))?;
-    if raw_frames.is_empty() {
-        return Err(MediaError::GifNoFrames);
-    }
-    if raw_frames.len() > MAX_GIF_FRAMES {
-        return Err(MediaError::GifTooManyFrames {
-            count: raw_frames.len(),
-            limit: MAX_GIF_FRAMES,
-        });
-    }
-
     let (width, height) = (info.width, info.height);
-    let total_pixels = u64::from(width)
-        .saturating_mul(u64::from(height))
-        .saturating_mul(raw_frames.len() as u64);
-    if total_pixels > MAX_GIF_TOTAL_PIXELS {
-        return Err(MediaError::GifTooLarge {
-            frames: raw_frames.len(),
-            width,
-            height,
-            limit: MAX_GIF_TOTAL_PIXELS / 1_000_000,
-        });
-    }
+    let mut frames = Vec::new();
+    let mut total_pixels: u64 = 0;
 
-    let mut frames = Vec::with_capacity(raw_frames.len());
-    for frame in raw_frames {
+    // Enforce the frame and pixel limits while streaming the decoder so a
+    // malicious or huge GIF cannot allocate all frames before being rejected.
+    for frame in decoder.into_frames() {
+        let frame = frame.map_err(|error| MediaError::GifFrameDecode(error.to_string()))?;
+        if frames.len() >= MAX_GIF_FRAMES {
+            return Err(MediaError::GifTooManyFrames {
+                count: frames.len() + 1,
+                limit: MAX_GIF_FRAMES,
+            });
+        }
+        total_pixels =
+            total_pixels.saturating_add(u64::from(width).saturating_mul(u64::from(height)));
+        if total_pixels > MAX_GIF_TOTAL_PIXELS {
+            return Err(MediaError::GifTooLarge {
+                frames: frames.len() + 1,
+                width,
+                height,
+                limit: MAX_GIF_TOTAL_PIXELS / 1_000_000,
+            });
+        }
         let (numer, denom) = frame.delay().numer_denom_ms();
         let delay_ms = normalize_delay_ms(numer, denom);
         let rgba = frame.into_buffer();
@@ -136,6 +131,10 @@ pub fn decode_gif(path: &Path) -> Result<DecodedGif, MediaError> {
             return Err(MediaError::GifInconsistentDimensions);
         }
         frames.push(GifFrame { rgba, delay_ms });
+    }
+
+    if frames.is_empty() {
+        return Err(MediaError::GifNoFrames);
     }
 
     Ok(DecodedGif {

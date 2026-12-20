@@ -603,6 +603,7 @@ dependencies = [
  "cdo-core",
  "cdo-platform",
  "cdo-platform-windows",
+ "cdo-ui",
  "eframe",
  "windows",
  "windows-sys 0.61.2",
@@ -616,6 +617,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "toml",
+ "tracing",
 ]
 
 [[package]]
@@ -633,7 +635,7 @@ version = "0.1.0"
 dependencies = [
  "cdo-core",
  "cdo-platform",
- "eframe",
+ "glow",
  "image",
  "raw-window-handle",
  "rfd",

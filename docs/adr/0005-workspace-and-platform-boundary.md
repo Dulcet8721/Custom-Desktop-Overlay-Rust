@@ -72,7 +72,10 @@ cdo-core + cdo-platform + cdo-ui <- cdo-app <- cdo
 - Публичный API платформенного крейта — только безопасные типы, `Result`,
   RAII-ручки и трейты; сырые `HWND`/`HANDLE`/`HMONITOR` не выходят наружу.
 - `cdo-bench` — документированное исключение (отдельный бинарник, не входит в
-  основной продукт); его метрики изолированы в `crates/cdo-bench/src/metrics.rs`.
+  основной продукт); `unsafe` в нём оформляется по тем же правилам (одиночные
+  операции + `// SAFETY:`), метрики и синтетические хоткеи изолированы в
+  `crates/cdo-bench/src/metrics.rs`, а единственный GL-запрос имени рендера —
+  в `crates/cdo-bench/src/main.rs`.
 
 Линты `clippy::undocumented_unsafe_blocks` и
 `clippy::multiple_unsafe_ops_per_block` включены в `cdo-platform-windows` и
@@ -129,7 +132,13 @@ cdo-core + cdo-platform + cdo-ui <- cdo-app <- cdo
 - CI (`.github/workflows/ci.yml`): Windows (`fmt`, `clippy -D warnings`,
   тесты, сборка), Linux-check переносимых крейтов и job безопасности с
   `cargo deny check` (`deny.toml`: advisories, лицензии, дубликаты,
-  источники) и `cargo audit`.
+  источники) и `cargo audit`;
+- после ревью фазы 0: `StubPlatform` в `cdo-platform` для production-сборок
+  без ОС-бэкенда (сервисы честно возвращают `None`, окно настроек не
+  скрывается); `cdo-platform-windows` больше не зависит от `eframe` — только
+  от `glow` для чтения строки GL_RENDERER; GIF-лимиты проверяются потоково,
+  без предварительной сборки всех кадров; ошибки/паника на границах
+  Win32-колбэков и старте сервисов обрабатываются без утечек.
 
 ## Последствия
 

@@ -14,9 +14,16 @@ use serde::Deserialize;
 pub struct ProfileId(u64);
 
 impl ProfileId {
-    /// Wrap a raw identifier value.
+    /// Largest identifier representable as a non-negative TOML integer.
+    pub const MAX_VALUE: u64 = i64::MAX as u64;
+
+    /// Wrap a raw identifier value, saturating at [`Self::MAX_VALUE`].
     pub const fn new(value: u64) -> Self {
-        Self(value)
+        Self(if value > Self::MAX_VALUE {
+            Self::MAX_VALUE
+        } else {
+            value
+        })
     }
 
     /// Raw numeric value used in TOML and process-switch rules.
@@ -26,7 +33,7 @@ impl ProfileId {
 
     /// Next identifier candidate for newly created profiles.
     pub const fn next(self) -> Self {
-        Self(self.0.saturating_add(1))
+        Self::new(self.0.saturating_add(1))
     }
 }
 
@@ -46,7 +53,7 @@ impl fmt::Display for ProfileId {
 
 impl From<u64> for ProfileId {
     fn from(value: u64) -> Self {
-        Self(value)
+        Self::new(value)
     }
 }
 
@@ -96,5 +103,10 @@ mod tests {
         assert_eq!(ProfileId::new(7).next(), ProfileId::new(8));
         assert!(ProfileId::new(2) < ProfileId::new(10));
         assert_eq!(MonitorId::from("DISPLAY1").as_str(), "DISPLAY1");
+        assert_eq!(ProfileId::new(u64::MAX).get(), ProfileId::MAX_VALUE);
+        assert_eq!(
+            ProfileId::new(ProfileId::MAX_VALUE).next().get(),
+            ProfileId::MAX_VALUE
+        );
     }
 }

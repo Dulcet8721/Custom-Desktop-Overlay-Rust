@@ -32,13 +32,13 @@ pub fn show_error(message: &str) {
 
 /// Readable GL_RENDERER name for logs. Kept in the platform module so the
 /// single OpenGL FFI call of the application stays at the platform boundary.
-pub fn opengl_renderer_name(gl: &eframe::glow::Context) -> Option<String> {
-    use eframe::glow::HasContext;
+pub fn opengl_renderer_name(gl: &glow::Context) -> Option<String> {
+    use glow::HasContext;
 
     // SAFETY: `get_parameter_string` only reads the GL_RENDERER string owned
     // by the current context; eframe creates the context on this thread before
     // calling the app creator, so the context is current here.
-    Some(unsafe { gl.get_parameter_string(eframe::glow::RENDERER) })
+    Some(unsafe { gl.get_parameter_string(glow::RENDERER) })
 }
 
 /// Native "pick an image file" dialog.

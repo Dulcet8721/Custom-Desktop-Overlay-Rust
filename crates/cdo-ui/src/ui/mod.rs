@@ -142,6 +142,26 @@ struct Profile {
     scale: f32,
 }
 
+fn profile_id_valid(id: ProfileId) -> bool {
+    id.get() >= 1 && id.get() <= ProfileId::MAX_VALUE
+}
+
+fn next_free_profile_id(start: ProfileId, used: impl Fn(ProfileId) -> bool) -> ProfileId {
+    let mut candidate = if profile_id_valid(start) {
+        start
+    } else {
+        ProfileId::new(1)
+    };
+    while used(candidate) {
+        candidate = if candidate.get() >= ProfileId::MAX_VALUE {
+            ProfileId::new(1)
+        } else {
+            candidate.next()
+        };
+    }
+    candidate
+}
+
 #[derive(Clone)]
 struct Hotkey {
     id: String,
@@ -249,15 +269,17 @@ impl SettingsUi {
 
         for (index, profile) in config.profiles.profiles.iter().enumerate() {
             let mut id = profile.id;
-            // IDs are 1-based; zero and duplicates are replaced by a free ID.
-            if id.get() == 0 || !used_ids.insert(id) {
-                let mut candidate = max_id.next();
-                while candidate.get() == 0 || used_ids.contains(&candidate) {
-                    candidate = candidate.next();
-                }
-                id = candidate;
-                used_ids.insert(id);
+            // IDs are 1-based and must fit a TOML integer; zero, oversized
+            // and duplicate IDs are replaced by a free ID.
+            if !profile_id_valid(id) || used_ids.contains(&id) {
+                let start = if max_id.get() >= ProfileId::MAX_VALUE {
+                    ProfileId::new(1)
+                } else {
+                    max_id.next()
+                };
+                id = next_free_profile_id(start, |candidate| used_ids.contains(&candidate));
             }
+            used_ids.insert(id);
             max_id = max_id.max(id);
 
             let name = sanitize_profile_name(&profile.name, index);
@@ -289,7 +311,14 @@ impl SettingsUi {
         let next_profile_id = if profiles.is_empty() {
             ProfileId::new(1)
         } else {
-            max_id.next()
+            let start = if max_id.get() >= ProfileId::MAX_VALUE {
+                ProfileId::new(1)
+            } else {
+                max_id.next()
+            };
+            next_free_profile_id(start, |candidate| {
+                profiles.iter().any(|profile| profile.id == candidate)
+            })
         };
         let mut profile_hotkeys: Vec<Hotkey> = profiles
             .iter()
@@ -482,6 +511,15 @@ impl SettingsUi {
 
     /// Apply a newly chosen image path to a profile after validating it.
     pub fn apply_chosen_image(&mut self, profile_id: ProfileId, path: PathBuf) {
+        match media::probe(&path) {
+            Ok(_) => self.apply_validated_image(profile_id, path),
+            Err(error) => self.show_image_error(profile_id, &path, &error.to_string()),
+        }
+    }
+
+    /// Apply an image path that has already passed [`media::probe`] on a
+    /// worker thread, avoiding synchronous disk access on the UI thread.
+    pub fn apply_validated_image(&mut self, profile_id: ProfileId, path: PathBuf) {
         let Some(index) = self
             .profiles
             .iter()
@@ -489,25 +527,26 @@ impl SettingsUi {
         else {
             return;
         };
-        match media::probe(&path) {
-            Ok(_) => {
-                if let Some(profile) = self.profiles.get_mut(index) {
-                    profile.image = Some(path.to_string_lossy().into_owned());
-                }
-                self.image_notice = None;
-                self.previews.reload(path);
-                self.prune_previews();
-                // Re-render the overlay even when the same file was picked again.
-                self.overlay_reload_token = self.overlay_reload_token.wrapping_add(1);
-            }
-            Err(error) => {
-                let file_name = path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.display().to_string());
-                self.image_notice = Some((profile_id, format!("{file_name}: {error}")));
-            }
+        if let Some(profile) = self.profiles.get_mut(index) {
+            profile.image = Some(path.to_string_lossy().into_owned());
         }
+        self.image_notice = None;
+        self.previews.reload(path);
+        self.prune_previews();
+        // Re-render the overlay even when the same file was picked again.
+        self.overlay_reload_token = self.overlay_reload_token.wrapping_add(1);
+    }
+
+    /// Record a rejected image choice for `profile_id` without changing it.
+    pub fn show_image_error(&mut self, profile_id: ProfileId, path: &Path, error: &str) {
+        if self.profile_index(profile_id).is_none() {
+            return;
+        }
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.image_notice = Some((profile_id, format!("{file_name}: {error}")));
     }
 
     /// Build the overlay request for the active profile and current monitors.
@@ -740,6 +779,9 @@ impl SettingsUi {
                 full_width_separator(ui);
                 ui.add_space(1.0);
                 self.hotkey_field_rects.clear();
+                if self.tab != Tab::ProfileSettings {
+                    self.previews.keep_animation(None);
+                }
                 match self.tab {
                     Tab::Profiles => self.profiles_tab(ui),
                     Tab::ProfileSettings => self.profile_settings_tab(ui),
@@ -763,7 +805,6 @@ impl SettingsUi {
         self.window_position = Some(position);
     }
 
-    /// Re-apply the current theme to `ctx`.
     /// Profile id of the open process picker, if any.
     pub fn process_picker_profile(&self) -> Option<ProfileId> {
         self.process_picker.as_ref().map(|picker| picker.profile_id)

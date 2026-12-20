@@ -1,7 +1,8 @@
 //! Image probing and preview/full decoding without any UI types.
 
 use std::fs;
-use std::io::{self, Cursor};
+use std::fs::File;
+use std::io::{self, Cursor, Read};
 use std::path::Path;
 
 use image::imageops::FilterType;
@@ -230,7 +231,15 @@ pub fn probe(path: &Path) -> Result<ImageInfo, MediaError> {
 /// Read a whole image file into memory, enforcing the size limit. The handle
 /// is closed right after the read, so the file can be renamed or replaced.
 pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>, MediaError> {
-    let bytes = fs::read(path).map_err(map_io_error)?;
+    let file = File::open(path).map_err(map_io_error)?;
+    let metadata = file.metadata().map_err(map_io_error)?;
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(MediaError::FileChanged);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(map_io_error)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(MediaError::FileChanged);
     }

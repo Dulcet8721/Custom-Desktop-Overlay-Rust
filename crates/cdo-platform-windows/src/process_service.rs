@@ -403,7 +403,20 @@ mod win {
         PROCESS_STATE.with(|cell| {
             *cell.borrow_mut() = Some(ThreadState { shared, events });
         });
-        let _ = ready_tx.send(Some(hwnd.0 as isize));
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+            // SAFETY: hook was installed on this thread; remove before exit.
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+            PROCESS_STATE.with(|cell| {
+                cell.borrow_mut().take();
+            });
+            // SAFETY: window is ours on this thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
 
         let mut message = MSG::default();
         loop {
@@ -438,29 +451,38 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        match message {
-            WM_APP_REFRESH => {
-                emit_current_foreground();
-                return LRESULT(0);
-            }
-            WM_CLOSE => {
-                // SAFETY: `hwnd` belongs to this thread.
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match message {
+                WM_APP_REFRESH => {
+                    emit_current_foreground();
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                // SAFETY: ends the message loop on this thread.
-                unsafe {
-                    PostQuitMessage(0);
+                WM_CLOSE => {
+                    // SAFETY: `hwnd` belongs to this thread.
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
+                WM_DESTROY => {
+                    // SAFETY: ends the message loop on this thread.
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return LRESULT(0);
+                }
+                _ => {}
             }
-            _ => {}
+            // SAFETY: default handling for all other messages.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("process watcher: window procedure panicked");
+                LRESULT(0)
+            }
         }
-        // SAFETY: default handling for all other messages.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
 
     // ---------------------------------------------------------------------
@@ -558,13 +580,19 @@ mod win {
             ) {
                 return;
             }
+            if event == EVENT_OBJECT_DESTROY {
+                // Out-of-context destroy notifications can arrive after the
+                // window is gone, so GetAncestor would return null; emit
+                // directly instead of dropping the event.
+                emit_window_changed();
+                return;
+            }
             // Only top-level window objects matter for the process list.
             // SAFETY: plain ancestor query on a valid window handle.
             let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-            if root != hwnd {
-                return;
+            if root == hwnd {
+                emit_window_changed();
             }
-            emit_window_changed();
         });
         if outcome.is_err() {
             tracing::error!("window watcher: object hook callback panicked");
@@ -650,7 +678,20 @@ mod win {
         WINDOW_WATCH_STATE.with(|cell| {
             *cell.borrow_mut() = Some(WindowWatchState { events, wake });
         });
-        let _ = ready_tx.send(Some(hwnd.0 as isize));
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+            // SAFETY: hook was installed on this thread; remove before exit.
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+            WINDOW_WATCH_STATE.with(|cell| {
+                cell.borrow_mut().take();
+            });
+            // SAFETY: window is ours on this thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
 
         let mut message = MSG::default();
         loop {

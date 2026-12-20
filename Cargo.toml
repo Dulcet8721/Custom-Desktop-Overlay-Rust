@@ -15,6 +15,7 @@ cdo-ui = { path = "crates/cdo-ui" }
 cdo-app = { path = "crates/cdo-app" }
 
 eframe = { version = "0.38.0", features = ["glow"] }
+glow = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
@@ -50,6 +51,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_Performance",
     "Win32_System_ProcessStatus",

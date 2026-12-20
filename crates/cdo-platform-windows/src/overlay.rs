@@ -1151,28 +1151,37 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match message {
-        // Belt and braces on top of WS_EX_TRANSPARENT / WS_EX_NOACTIVATE.
-        WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_CLOSE => {
-            // SAFETY: `hwnd` is the overlay window owned by this thread.
-            unsafe {
-                let _ = DestroyWindow(hwnd);
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match message {
+            // Belt and braces on top of WS_EX_TRANSPARENT / WS_EX_NOACTIVATE.
+            WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_CLOSE => {
+                // SAFETY: `hwnd` is the overlay window owned by this thread.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return LRESULT(0);
             }
-            return LRESULT(0);
-        }
-        WM_DESTROY => {
-            // SAFETY: ends the message loop on this thread.
-            unsafe {
-                PostQuitMessage(0);
+            WM_DESTROY => {
+                // SAFETY: ends the message loop on this thread.
+                unsafe {
+                    PostQuitMessage(0);
+                }
+                return LRESULT(0);
             }
-            return LRESULT(0);
+            _ => {}
         }
-        _ => {}
+        // SAFETY: default handling for all other messages.
+        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    }));
+    match outcome {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::error!("overlay: window procedure panicked");
+            LRESULT(0)
+        }
     }
-    // SAFETY: default handling for all other messages.
-    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
 /// Watches the nearest existing ancestor of a failed image path for file
@@ -1263,7 +1272,15 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
             return;
         }
     };
-    let _ = ready_tx.send(Some(hwnd.0 as isize));
+    if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+        drop(gpu);
+        // SAFETY: window was created on this thread and the receiver dropped
+        // after the startup timeout; clean up instead of entering the loop.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
 
     let mut applied_version = 0u64;
     let mut last_request: Option<OverlayRequest> = None;

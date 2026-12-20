@@ -89,7 +89,8 @@ cargo run -p cdo --bin custom-desktop-overlay
 будет использоваться монитор, выбранный в профиле.
 
 UI-часть не содержит Windows-специфичного рендера, поэтому её можно
-собрать и на Linux; Win32-оверлей появится отдельно.
+собрать и на Linux/macOS; там composition root подключает `StubPlatform`:
+окно настроек и профили работают, а трей/хоткеи/оверлей недоступны.
 
 Замеры рендеринга и выводы: [docs/RENDERING_TESTS.md](docs/RENDERING_TESTS.md).
 Свежие замеры процесса: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
@@ -289,10 +290,10 @@ UI-часть не содержит Windows-специфичного ренде�
   `MsgWaitForMultipleObjects` — никакого опроса по таймеру нет: как только
   файл появляется/переименовывается/перезаписывается, watcher сразу будит
   попытку перечитать картинку.
-  Фасад `overlay/mod.rs` не зависит от ОС, бэкенд выбирается на этапе
-  компиляции (`overlay/windows.rs`, для остальных ОС — `overlay/stub.rs`),
-  поэтому портирование сводится к добавлению sibling-модуля с тем же
-  интерфейсом `start`/`update`;
+  Переносимый фасад — трейт `OverlayService` и DTO `OverlayRequest` в
+  `crates/cdo-platform/src/overlay.rs`; Windows-бэкенд — в
+  `crates/cdo-platform-windows/src/overlay.rs`, поэтому портирование
+  сводится к добавлению отдельного `cdo-platform-<os>` с тем же трейтом;
 - GIF-анимация (`crates/cdo-core/src/gif.rs` + GPU-бэкенд оверлея): кадры декодируются
   декодером `image` (disposal 0–3 уже применён к полному холсту), лимиты —
   1000 кадров и 48 Мпк суммарно по кадрам; задержки кадров как в браузерах:
@@ -323,9 +324,10 @@ UI-часть не содержит Windows-специфичного ренде�
 
 Чего пока нет:
 
-- фонового декодера/оптимизации памяти очень больших GIF;
-- hardening: soak-тесты, сон/смена сессии, hotplug/DPI-доводка, per-user/portable
-  конфиг, CI/Linux-check и вынос платформенных модулей в workspace (см. ROADMAP).
+- оптимизации памяти очень больших GIF и оверлея (см. раздел ресурсов в
+  [docs/BENCHMARKS.md](docs/BENCHMARKS.md));
+- hardening: soak-тесты, сон/смена сессии, hotplug/DPI-доводка,
+  per-user/portable конфиг (см. ROADMAP).
 
 ## Документы
 
@@ -337,7 +339,8 @@ UI-часть не содержит Windows-специфичного ренде�
   unsafe, платформенные границы, тесты, производительность.
 - [docs/ROADMAP.md](docs/ROADMAP.md) — план внедрения функционала, тестов и
   бенчмарков.
-- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — замеры wgpu/glow с разными API.
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — замеры wgpu/glow, декодирования
+  изображений и потребления ресурсов по состояниям приложения.
 - [docs/RENDERING_TESTS.md](docs/RENDERING_TESTS.md) — замеры рендеринга.
 
 ## Цели переписывания

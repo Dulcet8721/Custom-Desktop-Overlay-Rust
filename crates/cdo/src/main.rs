@@ -14,7 +14,7 @@ fn platform() -> PlatformHandle {
     }
     #[cfg(not(windows))]
     {
-        Arc::new(cdo_platform::FakePlatform::new())
+        Arc::new(cdo_platform::StubPlatform::new())
     }
 }
 

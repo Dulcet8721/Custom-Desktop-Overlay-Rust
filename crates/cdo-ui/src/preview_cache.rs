@@ -161,6 +161,15 @@ impl PreviewCache {
         self.queue(path, false);
     }
 
+    /// Keep animated frames only for `path` (or release all animated frames
+    /// when `None`). Profile Settings calls this every frame so switching to a
+    /// profile without an image, an already-checked static image or an error
+    /// releases frames of the previously open GIF immediately.
+    pub fn keep_animation(&mut self, path: Option<&Path>) {
+        self.animations
+            .retain(|cached, _| path.is_some_and(|keep| cached == keep));
+    }
+
     /// Request a preview with downscaled GIF frames for Profile Settings.
     /// Unlike [`Self::request`] this also works when the static preview is
     /// already cached, and is remembered for static GIFs / oversized GIFs so
@@ -297,8 +306,11 @@ impl PreviewCache {
                         );
                     }
                     if result.want_animation && !had_animation {
-                        // Static GIF or over the preview limits: remember it
-                        // so the animation is not requested again every frame.
+                        // Static image / static GIF / over the preview limits:
+                        // release frames of a previously open animated GIF and
+                        // remember the path so animation is not requested again
+                        // every frame.
+                        self.animations.clear();
                         self.animation_checked.insert(result.path.clone());
                     }
                     self.evict_oldest(&result.path);

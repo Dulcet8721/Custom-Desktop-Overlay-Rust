@@ -667,6 +667,15 @@ impl SettingsUi {
         let insert_at = insert_at.min(self.profiles.len());
         self.profiles.insert(insert_at, profile);
         self.profile_hotkeys.insert(insert_at, hotkey);
+        for slot in [
+            &mut self.hotkey_capture,
+            &mut self.hotkey_reset_error,
+            &mut self.hotkey_enable_error,
+        ] {
+            if let Some(current) = *slot {
+                *slot = Some(remap_slot_after_move(current, from, insert_at));
+            }
+        }
 
         if let Some(selected) = self.selected_profile_index() {
             self.monitor_selection = self.profiles[selected].monitor;
@@ -699,8 +708,8 @@ impl SettingsUi {
     pub(super) fn add_profile(&mut self) {
         let index = self.profiles.len();
         let name = format!("Profile {}", index + 1);
-        let id = self.next_profile_id;
-        self.next_profile_id = self.next_profile_id.next();
+        let id = self.allocate_profile_id();
+        self.next_profile_id = id.next();
         self.profiles.push(Profile {
             id,
             name: name.clone(),
@@ -734,8 +743,9 @@ impl SettingsUi {
             return;
         }
         let mut profile = self.profiles[index].clone();
-        profile.id = self.next_profile_id;
-        self.next_profile_id = self.next_profile_id.next();
+        let id = self.allocate_profile_id();
+        profile.id = id;
+        self.next_profile_id = id.next();
         profile.name = format!("{} copy", profile.name);
         profile.process = None;
         let new_index = self.profiles.len();
@@ -758,6 +768,19 @@ impl SettingsUi {
         };
         self.profiles.remove(index);
         self.profile_hotkeys.remove(index);
+        self.hotkey_capture = self
+            .hotkey_capture
+            .and_then(|slot| remap_slot_after_remove(slot, index));
+        if self.hotkey_capture.is_none() {
+            self.hotkey_capture_error = None;
+            self.hotkey_capture_rect = None;
+        }
+        self.hotkey_reset_error = self
+            .hotkey_reset_error
+            .and_then(|slot| remap_slot_after_remove(slot, index));
+        self.hotkey_enable_error = self
+            .hotkey_enable_error
+            .and_then(|slot| remap_slot_after_remove(slot, index));
 
         if self.active_profile == Some(removed) {
             self.active_profile = None;
@@ -775,5 +798,39 @@ impl SettingsUi {
             self.monitor_selection = self.profiles[selected].monitor;
         }
         self.prune_previews();
+    }
+}
+
+impl SettingsUi {
+    fn allocate_profile_id(&self) -> ProfileId {
+        let start = if self.next_profile_id.get() >= ProfileId::MAX_VALUE {
+            ProfileId::new(1)
+        } else {
+            self.next_profile_id
+        };
+        next_free_profile_id(start, |candidate| {
+            self.profiles.iter().any(|profile| profile.id == candidate)
+        })
+    }
+}
+
+pub(super) fn remap_slot_after_move(slot: HotkeySlot, from: usize, insert_at: usize) -> HotkeySlot {
+    match slot {
+        HotkeySlot::Profile(index) if index == from => HotkeySlot::Profile(insert_at),
+        HotkeySlot::Profile(index) if from < index && index <= insert_at => {
+            HotkeySlot::Profile(index - 1)
+        }
+        HotkeySlot::Profile(index) if insert_at <= index && index < from => {
+            HotkeySlot::Profile(index + 1)
+        }
+        other => other,
+    }
+}
+
+pub(super) fn remap_slot_after_remove(slot: HotkeySlot, removed: usize) -> Option<HotkeySlot> {
+    match slot {
+        HotkeySlot::Profile(index) if index == removed => None,
+        HotkeySlot::Profile(index) if index > removed => Some(HotkeySlot::Profile(index - 1)),
+        other => Some(other),
     }
 }

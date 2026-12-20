@@ -534,7 +534,27 @@ mod win {
             let _ = ready_tx.send(None);
             return;
         }
-        let _ = ready_tx.send(Some(hwnd.0 as isize));
+        if ready_tx.send(Some(hwnd.0 as isize)).is_err() {
+            let state = TRAY_STATE.with(|cell| cell.borrow_mut().take());
+            if let Some(state) = state {
+                // SAFETY: icon was already added for this window.
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &state.nid);
+                }
+                // SAFETY: icon handle belongs to the tray state.
+                unsafe {
+                    let _ = DestroyIcon(state.nid.hIcon);
+                }
+            }
+            MENU_THEME.with(|cell| {
+                cell.borrow_mut().take();
+            });
+            // SAFETY: window is ours on this thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return;
+        }
 
         let mut message = MSG::default();
         loop {
@@ -577,56 +597,65 @@ mod win {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        match message {
-            WM_APP_TRAY => {
-                let mouse_message = (lparam.0 as u32) & 0xFFFF;
-                match mouse_message {
-                    WM_LBUTTONDBLCLK => emit(TrayEvent::ToggleSettings),
-                    WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                    _ => {}
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            match message {
+                WM_APP_TRAY => {
+                    let mouse_message = (lparam.0 as u32) & 0xFFFF;
+                    match mouse_message {
+                        WM_LBUTTONDBLCLK => emit(TrayEvent::ToggleSettings),
+                        WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                        _ => {}
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_APP_THEME => {
-                let dark = TRAY_STATE.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .is_some_and(|state| state.shared.dark_theme.load(Ordering::Relaxed))
-                });
-                apply_theme(dark);
-                return LRESULT(0);
-            }
-            WM_CLOSE => {
-                // SAFETY: `hwnd` belongs to this thread.
-                unsafe {
-                    let _ = DestroyWindow(hwnd);
+                WM_APP_THEME => {
+                    let dark = TRAY_STATE.with(|cell| {
+                        cell.borrow()
+                            .as_ref()
+                            .is_some_and(|state| state.shared.dark_theme.load(Ordering::Relaxed))
+                    });
+                    apply_theme(dark);
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                // SAFETY: ends the message loop on this thread.
-                unsafe {
-                    PostQuitMessage(0);
+                WM_CLOSE => {
+                    // SAFETY: `hwnd` belongs to this thread.
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                    return LRESULT(0);
                 }
-                return LRESULT(0);
+                WM_DESTROY => {
+                    // SAFETY: ends the message loop on this thread.
+                    unsafe {
+                        PostQuitMessage(0);
+                    }
+                    return LRESULT(0);
+                }
+                _ => {}
             }
-            _ => {}
-        }
 
-        if message != 0
-            && let Some(nid) = TRAY_STATE.with(|cell| {
-                let borrow = cell.borrow();
-                let state = borrow.as_ref()?;
-                (message == state.taskbar_created).then_some(state.nid)
-            })
-        {
-            // Explorer restarted: register the icon again.
-            // SAFETY: nid points at our window and current icon.
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+            if message != 0
+                && let Some(nid) = TRAY_STATE.with(|cell| {
+                    let borrow = cell.borrow();
+                    let state = borrow.as_ref()?;
+                    (message == state.taskbar_created).then_some(state.nid)
+                })
+            {
+                // Explorer restarted: register the icon again.
+                // SAFETY: nid points at our window and current icon.
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+                }
+            }
+            // SAFETY: default handling for all other messages.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }));
+        match outcome {
+            Ok(result) => result,
+            Err(_) => {
+                tracing::error!("tray: window procedure panicked");
+                LRESULT(0)
             }
         }
-        // SAFETY: default handling for all other messages.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
     }
 }

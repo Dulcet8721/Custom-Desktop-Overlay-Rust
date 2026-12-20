@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use cdo_core::config::AppConfig;
 use cdo_core::frame_cap::FrameCap;
 use cdo_core::ids::ProfileId;
+use cdo_core::media;
 use cdo_core::profile_switch;
 use cdo_platform::{
     HotkeyBinding, HotkeyEvent, HotkeyService, InstanceEvent, InstanceListener, MonitorWatcher,
@@ -25,6 +26,11 @@ use raw_window_handle::HasWindowHandle;
 
 const MONITOR_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
+enum ImageDialogOutcome {
+    Chosen(PathBuf),
+    Rejected { path: PathBuf, error: String },
+}
+
 /// Portable orchestration wrapper around the settings UI state.
 pub struct App {
     ui: SettingsUi,
@@ -32,7 +38,7 @@ pub struct App {
     monitor_watcher: Option<Box<dyn MonitorWatcher>>,
     overlay: Option<Box<dyn OverlayService>>,
     overlay_applied: Option<OverlayRequest>,
-    image_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
+    image_dialog: Option<(ProfileId, Receiver<Option<ImageDialogOutcome>>)>,
     exe_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
     process_dialog: Option<(ProfileId, Receiver<Vec<ProcessChoice>>)>,
     process_picker_watcher: Option<Box<dyn WindowWatcher>>,
@@ -182,6 +188,11 @@ impl App {
         } else {
             None
         };
+        if let Some(watcher) = &process_watcher {
+            // Close the race between the initial foreground read above and the
+            // hook installation inside the watcher thread.
+            watcher.refresh();
+        }
 
         if let Some(listener) = &instance_listener {
             let wake_ctx = cc.egui_ctx.clone();
@@ -241,8 +252,16 @@ impl App {
         let spawned = std::thread::Builder::new()
             .name("cdo-image-dialog".to_owned())
             .spawn(move || {
-                let path = platform.choose_image_file();
-                let _ = tx.send(path);
+                let outcome = platform
+                    .choose_image_file()
+                    .map(|path| match media::probe(&path) {
+                        Ok(_) => ImageDialogOutcome::Chosen(path),
+                        Err(error) => ImageDialogOutcome::Rejected {
+                            path,
+                            error: error.to_string(),
+                        },
+                    });
+                let _ = tx.send(outcome);
                 wake.request_repaint();
             });
         if let Err(error) = spawned {
@@ -258,10 +277,16 @@ impl App {
         };
         let profile_id = *profile_id;
         match rx.try_recv() {
-            Ok(path) => {
+            Ok(outcome) => {
                 self.image_dialog = None;
-                if let Some(path) = path {
-                    self.ui.apply_chosen_image(profile_id, path);
+                match outcome {
+                    Some(ImageDialogOutcome::Chosen(path)) => {
+                        self.ui.apply_validated_image(profile_id, path);
+                    }
+                    Some(ImageDialogOutcome::Rejected { path, error }) => {
+                        self.ui.show_image_error(profile_id, &path, &error);
+                    }
+                    None => {}
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -646,6 +671,9 @@ impl eframe::App for App {
         self.poll_process_picker_window_events(ctx);
         self.sync_process_picker_state(ctx);
         self.ui.poll_previews();
+        if self.ui.take_process_refresh_request() {
+            self.refresh_process_state();
+        }
 
         // The title-bar close button and Alt+F4 hide the window instead of
         // exiting: the app exits only through Quit (hotkey or tray).

@@ -17,6 +17,9 @@ use windows_sys::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -73,7 +76,7 @@ fn sample_loop(stop: Arc<AtomicBool>, samples: Arc<Mutex<Vec<Sample>>>) {
     let start = Instant::now();
     let pid = std::process::id();
     let mut last_wall = Instant::now();
-    let mut last_cpu = process_cpu_100ns();
+    let mut last_cpu = cpu_time_100ns();
 
     let mut pdh = PdhSampler::new(pid);
     if let Some(pdh) = pdh.as_mut() {
@@ -85,7 +88,7 @@ fn sample_loop(stop: Arc<AtomicBool>, samples: Arc<Mutex<Vec<Sample>>>) {
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         let wall = now.duration_since(last_wall).as_secs_f64();
-        let cpu = process_cpu_100ns();
+        let cpu = cpu_time_100ns();
         let cpu_delta = cpu.saturating_sub(last_cpu);
         let cpu_pct_one_core = if wall > 0.0 {
             // FILETIME is in 100 ns units. 100% of one core for one second is
@@ -95,7 +98,8 @@ fn sample_loop(stop: Arc<AtomicBool>, samples: Arc<Mutex<Vec<Sample>>>) {
             0.0
         };
 
-        let (working_set_bytes, private_bytes) = process_memory();
+        let memory = memory_snapshot();
+        let (working_set_bytes, private_bytes) = (memory.working_set, memory.private_usage);
 
         let (gpu_pct, gpu_dedicated_bytes, gpu_shared_bytes, gpu_available) =
             if let Some(pdh) = pdh.as_mut() {
@@ -125,7 +129,8 @@ fn sample_loop(stop: Arc<AtomicBool>, samples: Arc<Mutex<Vec<Sample>>>) {
     }
 }
 
-fn process_cpu_100ns() -> u64 {
+/// Current process CPU time (kernel + user) in 100 ns units.
+pub fn cpu_time_100ns() -> u64 {
     let mut creation = FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
@@ -151,7 +156,17 @@ fn filetime_to_u64(value: FILETIME) -> u64 {
     ((value.dwHighDateTime as u64) << 32) | value.dwLowDateTime as u64
 }
 
-fn process_memory() -> (u64, u64) {
+/// Memory counters for the current process, in bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct MemorySnapshot {
+    pub working_set: u64,
+    pub peak_working_set: u64,
+    pub private_usage: u64,
+    pub peak_pagefile_usage: u64,
+}
+
+/// Read current and peak memory counters for this process.
+pub fn memory_snapshot() -> MemorySnapshot {
     let mut counters = PROCESS_MEMORY_COUNTERS_EX {
         cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
         ..Default::default()
@@ -171,10 +186,20 @@ fn process_memory() -> (u64, u64) {
         )
     };
     if ok == 0 {
-        return (0, 0);
+        return MemorySnapshot {
+            working_set: 0,
+            peak_working_set: 0,
+            private_usage: 0,
+            peak_pagefile_usage: 0,
+        };
     }
 
-    (counters.WorkingSetSize as u64, counters.PrivateUsage as u64)
+    MemorySnapshot {
+        working_set: counters.WorkingSetSize as u64,
+        peak_working_set: counters.PeakWorkingSetSize as u64,
+        private_usage: counters.PrivateUsage as u64,
+        peak_pagefile_usage: counters.PeakPagefileUsage as u64,
+    }
 }
 
 struct PdhSampler {
@@ -372,4 +397,41 @@ unsafe fn pcwstr_to_string(ptr: windows_sys::core::PWSTR) -> Option<String> {
 
 fn to_wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Synthesize a key chord (press keys in order, release in reverse) for
+/// benchmark control of the full application (hide/show overlay, quit).
+pub fn send_keys(keys: &[u16]) {
+    let key = |vk: u16, flags: u32| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let mut inputs = Vec::with_capacity(keys.len() * 2);
+    for &vk in keys {
+        inputs.push(key(vk, 0));
+    }
+    for &vk in keys.iter().rev() {
+        inputs.push(key(vk, KEYEVENTF_KEYUP));
+    }
+    // SAFETY: `inputs` is a valid array of INPUT structs for the duration of
+    // the call; SendInput copies the events into the system input queue and
+    // does not retain the pointer.
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent != inputs.len() as u32 {
+        eprintln!("warn: SendInput delivered {sent}/{} events", inputs.len());
+    }
 }

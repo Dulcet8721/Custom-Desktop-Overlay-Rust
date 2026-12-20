@@ -298,6 +298,7 @@ pub fn load(path: &Path) -> LoadOutcome {
                 }
             },
             Err(error) => {
+                move_corrupt(path);
                 let warning = format!(
                     "configuration {} could not be read: {error}; trying backup",
                     path.display()
@@ -354,13 +355,28 @@ pub fn save(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     }
 
     if path.exists() {
-        let _ = fs::remove_file(&backup);
-        fs::rename(path, &backup)?;
+        // Copy the current primary to the backup before touching it, so a
+        // failed save never loses the last valid copy.
+        if let Err(error) = fs::copy(path, &backup) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error.into());
+        }
+        if let Err(error) = fs::remove_file(path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error.into());
+        }
     }
 
     if let Err(error) = fs::rename(&tmp, path) {
-        if backup.exists() {
-            let _ = fs::rename(&backup, path);
+        let _ = fs::remove_file(&tmp);
+        if backup.exists()
+            && let Err(restore_error) = fs::copy(&backup, path)
+        {
+            tracing::warn!(
+                path = %path.display(),
+                error = %restore_error,
+                "failed to restore configuration backup after save failure"
+            );
         }
         return Err(error.into());
     }
@@ -368,15 +384,35 @@ pub fn save(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     // Keep the last successfully written file as the recovery copy. This makes
     // a manually corrupted primary recover to the latest saved state, not to
     // the previous save.
-    let _ = fs::copy(path, &backup);
+    if let Err(error) = fs::copy(path, &backup) {
+        tracing::warn!(
+            path = %backup.display(),
+            error = %error,
+            "failed to refresh configuration backup"
+        );
+    }
 
     Ok(())
 }
 
 fn move_corrupt(path: &Path) {
     let corrupt = corrupt_path(path);
-    let _ = fs::remove_file(&corrupt);
-    let _ = fs::rename(path, corrupt);
+    if let Err(error) = fs::remove_file(&corrupt)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(
+            path = %corrupt.display(),
+            error = %error,
+            "failed to remove previous corrupt configuration copy"
+        );
+    }
+    if let Err(error) = fs::rename(path, &corrupt) {
+        tracing::warn!(
+            path = %path.display(),
+            error = %error,
+            "failed to move corrupt configuration aside"
+        );
+    }
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -409,11 +445,11 @@ pub fn format_config(config: &AppConfig) -> String {
 
     out.push_str("\n[profiles]\n");
     if let Some(active) = config.profiles.active {
-        key_int(&mut out, "active", active.get() as i64);
+        key_int(&mut out, "active", profile_id_i64(active));
     }
     for profile in &config.profiles.profiles {
         out.push_str("\n[[profiles.profile]]\n");
-        key_int(&mut out, "id", profile.id.get() as i64);
+        key_int(&mut out, "id", profile_id_i64(profile.id));
         key_string(&mut out, "name", &profile.name);
         if let Some(image) = &profile.image {
             key_string(&mut out, "image", image);
@@ -437,7 +473,7 @@ pub fn format_config(config: &AppConfig) -> String {
     }
     for hotkey in &config.hotkey.profiles {
         out.push_str("\n[[hotkey.profile]]\n");
-        key_int(&mut out, "profile_id", hotkey.profile_id.get() as i64);
+        key_int(&mut out, "profile_id", profile_id_i64(hotkey.profile_id));
         key_string(&mut out, "key", &hotkey.key);
         key_bool(&mut out, "enabled", hotkey.enabled);
     }
@@ -451,7 +487,7 @@ pub fn format_config(config: &AppConfig) -> String {
     );
     key_string(&mut out, "fallback_mode", &config.general.fallback_mode);
     if let Some(profile) = config.general.fallback_profile {
-        key_int(&mut out, "fallback_profile", profile.get() as i64);
+        key_int(&mut out, "fallback_profile", profile_id_i64(profile));
     }
     key_bool(&mut out, "previews", config.general.previews);
     key_bool(
@@ -461,6 +497,10 @@ pub fn format_config(config: &AppConfig) -> String {
     );
 
     out
+}
+
+fn profile_id_i64(id: ProfileId) -> i64 {
+    i64::try_from(id.get()).unwrap_or(i64::MAX)
 }
 
 fn format_scale(scale: f32) -> String {
@@ -747,6 +787,24 @@ scale = 1.0
 
         assert!(loaded.warning.is_some());
         assert_eq!(loaded.config.profiles.profiles[0].name, "From primary");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn invalid_utf8_config_is_moved_corrupt_and_uses_backup() {
+        let path = temp_path("non-utf8");
+        let mut config = AppConfig::first_run();
+        config.profiles.profiles.push(ProfileConfig {
+            name: "Recovered".to_owned(),
+            ..ProfileConfig::default()
+        });
+        save(&path, &config).expect("save config");
+        fs::write(&path, [0xFF_u8, 0xFE, 0xFD]).expect("write invalid utf8");
+
+        let loaded = load(&path);
+        assert!(loaded.warning.is_some());
+        assert_eq!(loaded.config.profiles.profiles[0].name, "Recovered");
+        assert!(corrupt_path(&path).exists());
         cleanup(&path);
     }
 

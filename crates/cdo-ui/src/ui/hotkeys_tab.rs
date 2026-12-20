@@ -14,7 +14,6 @@ use super::*;
 pub(super) struct HotkeyRowResponse {
     pub(super) capture_clicked: bool,
     pub(super) reset_clicked: bool,
-    pub(super) changed: bool,
     pub(super) enable_blocked: bool,
     pub(super) key_rect: Option<Rect>,
 }
@@ -350,15 +349,14 @@ pub(super) fn hotkey_row(
     let mut response = HotkeyRowResponse::default();
     let row_size = vec2(ui.available_width(), HOTKEY_ROW_HEIGHT);
     ui.allocate_ui_with_layout(row_size, Layout::left_to_right(Align::Center), |ui| {
-        if ui.checkbox(&mut hotkey.enabled, "").changed() {
-            if hotkey.enabled && enable_conflict.is_some() {
-                // Enabling would register a second hotkey for a shortcut that
-                // is already active; keep it off and show who owns it.
-                hotkey.enabled = false;
-                response.enable_blocked = true;
-            } else {
-                response.changed = true;
-            }
+        if ui.checkbox(&mut hotkey.enabled, "").changed()
+            && hotkey.enabled
+            && enable_conflict.is_some()
+        {
+            // Enabling would register a second hotkey for a shortcut that
+            // is already active; keep it off and show who owns it.
+            hotkey.enabled = false;
+            response.enable_blocked = true;
         }
         let reserve = if capturing { 185.0 } else { 170.0 };
         let label_width = (ui.available_width() - reserve).max(40.0);
