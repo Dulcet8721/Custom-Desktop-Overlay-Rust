@@ -106,6 +106,8 @@ mod win {
         WNDCLASSW, WS_POPUP,
     };
 
+    use cdo_core::ids::MonitorId;
+
     use super::{MonitorInfo, fallback_name};
 
     const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 0x0000_0001;
@@ -284,13 +286,13 @@ mod win {
 
         let friendly_names = display_names();
         for monitor in &mut monitors {
-            if let Some(name) = friendly_names.get(&monitor.id) {
+            if let Some(name) = friendly_names.get(monitor.id.as_str()) {
                 monitor.name = name.clone();
             }
         }
         for (index, monitor) in monitors.iter_mut().enumerate() {
             if monitor.name.is_empty() {
-                monitor.name = fallback_name(&monitor.id, index);
+                monitor.name = fallback_name(monitor.id.as_str(), index);
             }
         }
         monitors
@@ -385,7 +387,7 @@ mod win {
         let dpi = monitor_dpi(hmonitor);
 
         monitors.push(MonitorInfo {
-            id: device_name,
+            id: MonitorId::new(device_name),
             name,
             width: rect.right.saturating_sub(rect.left),
             height: rect.bottom.saturating_sub(rect.top),
@@ -458,7 +460,7 @@ mod tests {
 
     fn monitor(id: &str, x: i32, primary: bool) -> MonitorInfo {
         MonitorInfo {
-            id: id.to_owned(),
+            id: cdo_core::ids::MonitorId::new(id),
             name: id.to_owned(),
             width: 1920,
             height: 1080,

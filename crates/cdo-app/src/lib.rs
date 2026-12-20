@@ -5,10 +5,13 @@
 use std::env;
 use std::path::PathBuf;
 
+mod app;
+mod crash;
+
+pub use app::App;
 use cdo_core::config::{self, AppConfig};
 use cdo_core::frame_cap::FrameCap;
 use cdo_platform::{InstanceListener, InstanceStart, PlatformHandle};
-use cdo_ui::OverlayApp;
 use eframe::egui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,7 +202,7 @@ fn build_app(
     }
 
     let frame_cap = FrameCap::new(None);
-    Ok(Box::new(OverlayApp::new_with_config(
+    Ok(Box::new(App::new_with_config(
         cc,
         renderer,
         frame_cap,
@@ -310,6 +313,8 @@ fn relaunch_with_plan(plan: &[RendererChoice]) -> eframe::Result {
 /// Run the application with the platform implementation chosen by the
 /// composition-root binary.
 pub fn run(platform: PlatformHandle) -> eframe::Result {
+    crash::install_panic_hook();
+
     let (instance_guard, mut instance_listener) = match platform.start_single_instance() {
         InstanceStart::Existing => return Ok(()),
         InstanceStart::Primary { guard, listener } => (guard, listener),

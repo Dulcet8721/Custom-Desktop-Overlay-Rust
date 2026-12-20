@@ -9,9 +9,9 @@ use super::*;
 pub(super) fn apply_switch_action(
     action: SwitchAction,
     profiles: &[Profile],
-    active_profile: &mut Option<usize>,
+    active_profile: &mut Option<ProfileId>,
     hide_overlay: &mut bool,
-) -> Option<usize> {
+) -> Option<ProfileId> {
     match action {
         SwitchAction::None => None,
         SwitchAction::HideOverlay => {
@@ -19,12 +19,10 @@ pub(super) fn apply_switch_action(
             None
         }
         SwitchAction::Activate { profile_id } => {
-            let index = profiles
-                .iter()
-                .position(|profile| profile.id == profile_id)?;
-            *active_profile = Some(index);
+            profiles.iter().find(|profile| profile.id == profile_id)?;
+            *active_profile = Some(profile_id);
             *hide_overlay = false;
-            Some(index)
+            Some(profile_id)
         }
     }
 }
@@ -66,20 +64,6 @@ pub(super) fn apply_saved_hotkey(hotkey: &mut Hotkey, saved: Option<(&str, bool)
             hotkeys::normalize(key).unwrap_or_else(|| key.to_owned())
         };
         hotkey.enabled = enabled;
-    }
-}
-
-/// Map an old Vec index after removing `from` and inserting it at `insert_at`
-/// in the already-shortened Vec.
-pub(super) fn remap_reordered_index(index: usize, from: usize, insert_at: usize) -> usize {
-    if index == from {
-        return insert_at;
-    }
-    let after_removal = if index > from { index - 1 } else { index };
-    if after_removal >= insert_at {
-        after_removal + 1
-    } else {
-        after_removal
     }
 }
 

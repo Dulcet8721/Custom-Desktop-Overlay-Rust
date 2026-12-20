@@ -7,4 +7,4 @@
 pub mod preview_cache;
 mod ui;
 
-pub use ui::OverlayApp;
+pub use ui::SettingsUi;

@@ -4,6 +4,8 @@
 //! and the UI applies the returned [`SwitchAction`]. Keeping this separate
 //! makes priority and fallback behavior testable without real windows.
 
+use crate::ids::ProfileId;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FallbackMode {
     HideOverlay,
@@ -41,14 +43,14 @@ impl FallbackMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchProfile {
-    pub id: u64,
+    pub id: ProfileId,
     pub process: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SwitchAction {
     None,
-    Activate { profile_id: u64 },
+    Activate { profile_id: ProfileId },
     HideOverlay,
 }
 
@@ -76,10 +78,10 @@ pub fn normalize_process_name(value: &str) -> Option<String> {
 pub fn resolve_switch(
     auto_switch: bool,
     focused_exe: Option<&str>,
-    active_profile_id: Option<u64>,
+    active_profile_id: Option<ProfileId>,
     profiles: &[SwitchProfile],
     fallback_mode: FallbackMode,
-    fallback_profile_id: Option<u64>,
+    fallback_profile_id: Option<ProfileId>,
 ) -> SwitchAction {
     if !auto_switch {
         return SwitchAction::None;
@@ -127,19 +129,19 @@ mod tests {
     fn profiles() -> Vec<SwitchProfile> {
         vec![
             SwitchProfile {
-                id: 10,
+                id: ProfileId::new(10),
                 process: Some("Code.exe".to_owned()),
             },
             SwitchProfile {
-                id: 20,
+                id: ProfileId::new(20),
                 process: Some("game.exe".to_owned()),
             },
             SwitchProfile {
-                id: 30,
+                id: ProfileId::new(30),
                 process: Some("code.exe".to_owned()),
             },
             SwitchProfile {
-                id: 40,
+                id: ProfileId::new(40),
                 process: None,
             },
         ]
@@ -165,10 +167,10 @@ mod tests {
             resolve_switch(
                 false,
                 Some("code.exe"),
-                Some(20),
+                Some(ProfileId::new(20)),
                 &profiles(),
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );
@@ -180,23 +182,27 @@ mod tests {
             resolve_switch(
                 true,
                 Some("CODE.EXE"),
-                Some(40),
+                Some(ProfileId::new(40)),
                 &profiles(),
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
-            SwitchAction::Activate { profile_id: 10 }
+            SwitchAction::Activate {
+                profile_id: ProfileId::new(10)
+            }
         );
         assert_eq!(
             resolve_switch(
                 true,
                 Some("game.exe"),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles(),
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
-            SwitchAction::Activate { profile_id: 20 }
+            SwitchAction::Activate {
+                profile_id: ProfileId::new(20)
+            }
         );
     }
 
@@ -207,10 +213,10 @@ mod tests {
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles,
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::HideOverlay
         );
@@ -218,10 +224,10 @@ mod tests {
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles,
                 FallbackMode::DoNothing,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );
@@ -229,21 +235,23 @@ mod tests {
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles,
                 FallbackMode::ShowProfile,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
-            SwitchAction::Activate { profile_id: 20 }
+            SwitchAction::Activate {
+                profile_id: ProfileId::new(20)
+            }
         );
         assert_eq!(
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles,
                 FallbackMode::ShowProfile,
-                Some(999),
+                Some(ProfileId::new(999)),
             ),
             SwitchAction::None
         );
@@ -251,7 +259,7 @@ mod tests {
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles,
                 FallbackMode::ShowProfile,
                 None,
@@ -269,10 +277,10 @@ mod tests {
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(40),
+                Some(ProfileId::new(40)),
                 &profiles,
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );
@@ -280,10 +288,10 @@ mod tests {
             resolve_switch(
                 true,
                 Some("explorer.exe"),
-                Some(40),
+                Some(ProfileId::new(40)),
                 &profiles,
                 FallbackMode::ShowProfile,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );
@@ -295,7 +303,7 @@ mod tests {
                 None,
                 &profiles,
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );
@@ -304,12 +312,14 @@ mod tests {
             resolve_switch(
                 true,
                 Some("game.exe"),
-                Some(40),
+                Some(ProfileId::new(40)),
                 &profiles,
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
-            SwitchAction::Activate { profile_id: 20 }
+            SwitchAction::Activate {
+                profile_id: ProfileId::new(20)
+            }
         );
     }
 
@@ -319,10 +329,10 @@ mod tests {
             resolve_switch(
                 true,
                 None,
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles(),
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );
@@ -330,10 +340,10 @@ mod tests {
             resolve_switch(
                 true,
                 Some("   "),
-                Some(10),
+                Some(ProfileId::new(10)),
                 &profiles(),
                 FallbackMode::HideOverlay,
-                Some(20),
+                Some(ProfileId::new(20)),
             ),
             SwitchAction::None
         );

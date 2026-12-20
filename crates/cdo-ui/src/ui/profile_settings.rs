@@ -66,9 +66,10 @@ pub(super) fn image_preview(
     );
 }
 
-impl OverlayApp {
+impl SettingsUi {
     pub(super) fn profile_settings_tab(&mut self, ui: &mut egui::Ui) {
-        let Some(index) = self.selected_profile else {
+        let Some(index) = self.selected_profile_index() else {
+            self.selected_profile = None;
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new("Select a profile in the Profiles tab to edit it.").color(GRAY),
@@ -76,11 +77,6 @@ impl OverlayApp {
             });
             return;
         };
-
-        if index >= self.profiles.len() {
-            self.selected_profile = None;
-            return;
-        }
 
         let mut profile = self.profiles[index].clone();
         let monitors = self.monitors.clone();
@@ -509,16 +505,16 @@ impl OverlayApp {
             {
                 self.process_binding_error = None;
             }
-            self.refresh_process_state();
+            self.process_refresh_requested = true;
         }
         if choose_process_clicked {
-            self.start_choose_process_for(index, &ctx);
+            self.pending_process_dialog = Some(profile_id);
         }
         if browse_exe_clicked {
-            self.start_browse_exe_for(index, &ctx);
+            self.pending_exe_dialog = Some(profile_id);
         }
         if choose_image_clicked {
-            self.start_choose_image_for(index, &ctx);
+            self.pending_image_dialog = Some(profile_id);
         }
         if let Some((_, next_frame)) = animated
             && ctx.input(|input| input.viewport().focused != Some(false))

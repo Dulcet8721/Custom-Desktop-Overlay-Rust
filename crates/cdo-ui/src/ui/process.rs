@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{FontId, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use cdo_core::profile_switch::{self, SwitchProfile};
-use cdo_platform::{ProcessChoice, ProcessEvent};
+use cdo_platform::ProcessChoice;
 
 use super::util::*;
 use super::widgets::*;
@@ -153,62 +153,10 @@ pub(super) fn process_picker_row(
     enabled && response.clicked()
 }
 
-impl OverlayApp {
-    pub(super) fn start_choose_process_for(&mut self, index: usize, ctx: &egui::Context) {
-        let Some(profile) = self.profiles.get(index) else {
-            return;
-        };
-        if self.process_dialog.is_some() {
-            return;
-        }
-        let profile_id = profile.id;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let wake = ctx.clone();
-        let platform = std::sync::Arc::clone(&self.platform);
-        let spawned = std::thread::Builder::new()
-            .name("cdo-process-list".to_owned())
-            .spawn(move || {
-                let choices = platform.list_window_processes();
-                let _ = tx.send(choices);
-                wake.request_repaint();
-            });
-        if let Err(error) = spawned {
-            eprintln!("process list: could not start the worker thread: {error}");
-            return;
-        }
-        self.process_dialog = Some((profile_id, rx));
-        self.process_reload_pending = false;
-    }
-
-    pub(super) fn start_process_list_refresh(&mut self, ctx: &egui::Context) {
-        let Some(picker) = self.process_picker.as_ref() else {
-            return;
-        };
-        if self.process_dialog.is_some() {
-            return;
-        }
-        let profile_id = picker.profile_id;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let wake = ctx.clone();
-        let platform = std::sync::Arc::clone(&self.platform);
-        let spawned = std::thread::Builder::new()
-            .name("cdo-process-list".to_owned())
-            .spawn(move || {
-                let choices = platform.list_window_processes();
-                let _ = tx.send(choices);
-                wake.request_repaint();
-            });
-        if let Err(error) = spawned {
-            eprintln!("process list: could not start the worker thread: {error}");
-            return;
-        }
-        self.process_dialog = Some((profile_id, rx));
-        self.process_reload_pending = false;
-    }
-
-    pub(super) fn install_process_choices(
+impl SettingsUi {
+    pub fn install_process_choices(
         &mut self,
-        profile_id: u64,
+        profile_id: ProfileId,
         choices: Vec<ProcessChoice>,
         ctx: &egui::Context,
     ) {
@@ -228,62 +176,17 @@ impl OverlayApp {
                 });
             }
         }
-        if self.process_picker_watcher.is_none() {
-            let wake_ctx = ctx.clone();
-            self.process_picker_watcher = self
-                .platform
-                .start_window_watcher(Box::new(move || wake_ctx.request_repaint()));
-        }
     }
 
-    pub(super) fn poll_process_dialog(&mut self, ctx: &egui::Context) {
-        let Some((profile_id, rx)) = self.process_dialog.as_ref() else {
-            return;
-        };
-        let profile_id = *profile_id;
-        match rx.try_recv() {
-            Ok(choices) => {
-                self.process_dialog = None;
-                // The profile may have been removed while the list was built.
-                if self.profiles.iter().any(|profile| profile.id == profile_id) {
-                    self.install_process_choices(profile_id, choices, ctx);
-                    if self.process_reload_pending && self.process_dialog.is_none() {
-                        self.start_process_list_refresh(ctx);
-                    }
-                } else {
-                    self.close_process_picker();
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.process_dialog = None;
-            }
-        }
-    }
-
-    pub(super) fn poll_process_picker_window_events(&mut self, ctx: &egui::Context) {
-        let changed = self
-            .process_picker_watcher
-            .as_ref()
-            .is_some_and(|watcher| watcher.changed());
-        if !changed || self.process_picker.is_none() {
-            return;
-        }
-        if self.process_dialog.is_some() {
-            self.process_reload_pending = true;
-        } else {
-            self.start_process_list_refresh(ctx);
-        }
-    }
-
-    pub(super) fn close_process_picker(&mut self) {
+    pub fn close_process_picker(&mut self) {
         self.process_picker = None;
-        self.process_picker_watcher = None;
-        self.process_dialog = None;
-        self.process_reload_pending = false;
     }
 
-    pub(super) fn process_owner_except(&self, process: &str, profile_id: u64) -> Option<String> {
+    pub(super) fn process_owner_except(
+        &self,
+        process: &str,
+        profile_id: ProfileId,
+    ) -> Option<String> {
         let normalized = profile_switch::normalize_process_name(process)?;
         self.profiles
             .iter()
@@ -299,7 +202,7 @@ impl OverlayApp {
             .map(|profile| profile.name.clone())
     }
 
-    pub(super) fn set_profile_process_by_id(&mut self, profile_id: u64, process: Option<String>) {
+    pub fn set_profile_process_by_id(&mut self, profile_id: ProfileId, process: Option<String>) {
         let Some(index) = self
             .profiles
             .iter()
@@ -324,34 +227,10 @@ impl OverlayApp {
             return;
         }
         self.profiles[index].process = process;
-        self.refresh_process_state();
+        self.process_refresh_requested = true;
     }
 
-    /// Re-evaluate the current foreground process after an edit that affects
-    /// switching. This posts one message to the hook thread; there is no
-    /// periodic polling.
-    pub(super) fn refresh_process_state(&self) {
-        if let Some(watcher) = self.process_watcher.as_ref() {
-            watcher.refresh();
-        }
-    }
-
-    pub(super) fn process_process_events(&mut self, _ctx: &egui::Context) {
-        let Some(watcher) = self.process_watcher.as_ref() else {
-            return;
-        };
-        let events = watcher.drain();
-        if events.is_empty() {
-            return;
-        }
-        for event in events {
-            match event {
-                ProcessEvent::Foreground { exe } => self.apply_foreground_process(&exe),
-            }
-        }
-    }
-
-    pub(super) fn apply_foreground_process(&mut self, exe: &str) {
+    pub fn apply_foreground_process(&mut self, exe: &str) {
         let profiles: Vec<SwitchProfile> = self
             .profiles
             .iter()
@@ -360,28 +239,21 @@ impl OverlayApp {
                 process: profile.process.clone(),
             })
             .collect();
-        let active_profile_id = self
-            .active_profile
-            .and_then(|index| self.profiles.get(index))
-            .map(|profile| profile.id);
-        let fallback_profile_id = self
-            .fallback_profile
-            .and_then(|index| self.profiles.get(index))
-            .map(|profile| profile.id);
         let action = profile_switch::resolve_switch(
             self.auto_switch_profiles,
             Some(exe),
-            active_profile_id,
+            self.active_profile,
             &profiles,
             self.fallback_mode,
-            fallback_profile_id,
+            self.fallback_profile,
         );
-        if let Some(index) = apply_switch_action(
+        if let Some(profile_id) = apply_switch_action(
             action,
             &self.profiles,
             &mut self.active_profile,
             &mut self.hide_overlay,
-        ) {
+        ) && let Some(index) = self.profile_index(profile_id)
+        {
             self.select_profile(index);
         }
     }

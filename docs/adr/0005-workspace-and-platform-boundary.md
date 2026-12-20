@@ -106,14 +106,26 @@ FFI-обёрток: сейчас часть блоков объединяет н
 
 Остаётся в фазе 0:
 
+Сделано после первого разделения:
+
+- `ui.rs` разбит на `crates/cdo-ui/src/ui/` и тематические модули
+  (`profiles`, `profile_settings`, `hotkeys_tab`, `general`, `process`,
+  `widgets`, `util`, `tests`);
+- стабильные `ProfileId(u64)` и `MonitorId(String)` в `cdo-core::ids`;
+  конфиг, правила переключения, `MonitorInfo`, активный/выбранный/fallback
+  профили UI хранят ID, а не индексы; перестановка профилей больше не требует
+  ручного ремапа индексов;
+- panic hook пишет `crash.log` рядом с exe (`crates/cdo-app/src/crash.rs`);
+- добавлен CI workflow (`.github/workflows/ci.yml`) с Windows job и
+  Linux-check переносимых крейтов.
+
+Остаётся в фазе 0:
+
 - вынести оркестрацию/сервисы из оболочки `OverlayApp` в `cdo-app`
-  (`crates/cdo-ui/src/ui/mod.rs` и модули `ui/{profiles,profile_settings,
-  hotkeys_tab,general,process,widgets,util}` уже разделяют представления по
-  темам, но `OverlayApp` с сервисами пока живёт в `cdo-ui`);
-- ввести стабильные newtype-ID (`ProfileId`, `MonitorId`) вместо индексов в
-  долгоживущем состоянии;
-- `thiserror` в библиотечных крейтах, `tracing` + panic hook/crash-лог;
-- CI: Windows + Linux-check переносимых крейтов, `cargo deny`/audit;
+  (модули представлений уже разделены, но `OverlayApp` с сервисами пока
+  живёт в `cdo-ui`);
+- `thiserror` в библиотечных крейтах и `tracing` вместо части `eprintln!`;
+- `cargo deny`/audit в CI;
 - включить и пройти clippy-линты по `unsafe`-блокам;
 - `#![warn(missing_docs)]` и документация публичных API новых библиотечных
   крейтов.

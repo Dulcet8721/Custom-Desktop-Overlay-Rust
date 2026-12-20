@@ -6,7 +6,7 @@ use cdo_core::profile_switch::FallbackMode;
 use super::widgets::*;
 use super::*;
 
-impl OverlayApp {
+impl SettingsUi {
     pub(super) fn general_tab(&mut self, ui: &mut egui::Ui) {
         let mut refresh_process = false;
         let bounds = ui.available_rect_before_wrap();
@@ -109,24 +109,24 @@ impl OverlayApp {
                                 |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label("Profile");
-                                        let selected_index = self
+                                        let selected_id = self
                                             .fallback_profile
-                                            .filter(|index| *index < self.profiles.len());
-                                        let selected_text = selected_index
+                                            .filter(|id| self.profile_index(*id).is_some());
+                                        let selected_text = selected_id
+                                            .and_then(|id| self.profile_index(id))
                                             .map(|index| self.profiles[index].name.clone())
                                             .unwrap_or_else(|| "No profiles".to_owned());
                                         if let Some(choice) = thin_combo(
                                             ui,
                                             "fallback_profile",
                                             profile_combo_width,
-                                            selected_index,
+                                            selected_id,
                                             &selected_text,
                                             || {
                                                 self.profiles
                                                     .iter()
-                                                    .enumerate()
-                                                    .map(|(index, profile)| {
-                                                        (Some(index), profile.name.clone())
+                                                    .map(|profile| {
+                                                        (Some(profile.id), profile.name.clone())
                                                     })
                                                     .collect()
                                             },
@@ -142,7 +142,7 @@ impl OverlayApp {
                 });
             });
         if refresh_process {
-            self.refresh_process_state();
+            self.process_refresh_requested = true;
         }
     }
 }

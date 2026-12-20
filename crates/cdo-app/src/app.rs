@@ -1,0 +1,718 @@
+//! Application event loop and platform service orchestration.
+//!
+//! All OS services, window visibility, config persistence triggers and event
+//! polling live here. The portable settings state and egui views stay in
+//! `cdo-ui`; the UI communicates interaction requests (dialogs, refresh,
+//! reveal) through explicit request accessors.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use cdo_core::config::AppConfig;
+use cdo_core::frame_cap::FrameCap;
+use cdo_core::ids::ProfileId;
+use cdo_core::profile_switch;
+use cdo_platform::{
+    HotkeyBinding, HotkeyEvent, HotkeyService, InstanceEvent, InstanceListener, MonitorWatcher,
+    NativeWindowHandle, OverlayRequest, OverlayService, PlatformHandle, ProcessChoice,
+    ProcessEvent, ProcessWatcher, TrayEvent, TrayService, WindowWatcher,
+};
+use cdo_ui::SettingsUi;
+use eframe::egui;
+use raw_window_handle::HasWindowHandle;
+
+const MONITOR_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Portable orchestration wrapper around the settings UI state.
+pub struct App {
+    ui: SettingsUi,
+    platform: PlatformHandle,
+    monitor_watcher: Option<Box<dyn MonitorWatcher>>,
+    overlay: Option<Box<dyn OverlayService>>,
+    overlay_applied: Option<OverlayRequest>,
+    image_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
+    exe_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
+    process_dialog: Option<(ProfileId, Receiver<Vec<ProcessChoice>>)>,
+    process_picker_watcher: Option<Box<dyn WindowWatcher>>,
+    process_reload_pending: bool,
+    tray_service: Option<Box<dyn TrayService>>,
+    process_watcher: Option<Box<dyn ProcessWatcher>>,
+    instance_listener: Option<Box<dyn InstanceListener>>,
+    hotkey_service: Option<Box<dyn HotkeyService>>,
+    hotkey_bindings_applied: Vec<HotkeyBinding>,
+    quit_requested: bool,
+    settings_visible: bool,
+    last_monitor_refresh: Instant,
+    frame_cap: FrameCap,
+    window_handle: Option<NativeWindowHandle>,
+}
+
+impl App {
+    /// Benchmark constructor: settings UI only, no tray/hotkeys/overlay.
+    #[allow(dead_code)]
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        renderer: String,
+        frame_cap: FrameCap,
+        platform: PlatformHandle,
+    ) -> Self {
+        Self::build(
+            cc,
+            renderer,
+            frame_cap,
+            platform,
+            AppConfig::first_run(),
+            None,
+            false,
+            None,
+        )
+    }
+
+    /// Production constructor with persisted config and single-instance hook.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_config(
+        cc: &eframe::CreationContext<'_>,
+        renderer: String,
+        frame_cap: FrameCap,
+        platform: PlatformHandle,
+        config: AppConfig,
+        config_path: PathBuf,
+        instance_listener: Option<Box<dyn InstanceListener>>,
+    ) -> Self {
+        Self::build(
+            cc,
+            renderer,
+            frame_cap,
+            platform,
+            config,
+            Some(config_path),
+            true,
+            instance_listener,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        cc: &eframe::CreationContext<'_>,
+        renderer: String,
+        frame_cap: FrameCap,
+        platform: PlatformHandle,
+        config: AppConfig,
+        config_path: Option<PathBuf>,
+        enable_overlay: bool,
+        instance_listener: Option<Box<dyn InstanceListener>>,
+    ) -> Self {
+        eprintln!("renderer: {renderer}");
+
+        let window_handle = cc
+            .window_handle()
+            .ok()
+            .map(|handle| NativeWindowHandle::new(handle.as_raw()));
+
+        let monitors = platform.list_monitors();
+        eprintln!("monitors: {} detected", monitors.len());
+        #[cfg(debug_assertions)]
+        for monitor in &monitors {
+            eprintln!("monitor: {}", monitor.label());
+        }
+
+        let monitor_watcher = platform.start_monitor_watcher({
+            let ctx = cc.egui_ctx.clone();
+            Box::new(move || ctx.request_repaint())
+        });
+        if monitor_watcher.is_none() {
+            eprintln!("monitors: display-change watcher unavailable; polling instead");
+        }
+
+        let dark_theme = config.general.theme != "light";
+        let mut ui = SettingsUi::new(cc, config, config_path, monitors);
+
+        // Resolve the current foreground process once before the first overlay
+        // request, so a process-bound profile with `hide_overlay` fallback does
+        // not flash on screen at startup. This is a single initial read, not
+        // polling: later changes come from the event-driven watcher.
+        if enable_overlay && let Some(exe) = platform.foreground_process() {
+            ui.apply_foreground_process(&exe);
+        }
+
+        let overlay = if enable_overlay {
+            let overlay = platform.start_overlay();
+            if overlay.is_none() {
+                eprintln!("overlay: could not start the overlay window thread");
+            }
+            overlay
+        } else {
+            None
+        };
+
+        let hotkey_service = if enable_overlay {
+            let wake_ctx = cc.egui_ctx.clone();
+            let service =
+                platform.start_hotkey_service(Box::new(move || wake_ctx.request_repaint()));
+            if service.is_none() {
+                eprintln!("hotkeys: could not start the global hotkey listener");
+            }
+            service
+        } else {
+            None
+        };
+
+        let tray_service = if enable_overlay {
+            let wake_ctx = cc.egui_ctx.clone();
+            let service = platform
+                .start_tray_service(Box::new(move || wake_ctx.request_repaint()), dark_theme);
+            if service.is_none() {
+                eprintln!("tray: could not start the system tray icon");
+            }
+            service
+        } else {
+            None
+        };
+
+        let process_watcher = if enable_overlay {
+            let wake_ctx = cc.egui_ctx.clone();
+            let service =
+                platform.start_process_watcher(Box::new(move || wake_ctx.request_repaint()));
+            if service.is_none() {
+                eprintln!("process watcher: could not start the foreground listener");
+            }
+            service
+        } else {
+            None
+        };
+
+        if let Some(listener) = &instance_listener {
+            let wake_ctx = cc.egui_ctx.clone();
+            listener.set_wake(Box::new(move || wake_ctx.request_repaint()));
+        }
+
+        // Normal launch starts hidden in the tray. If neither tray nor global
+        // hotkeys could start, show the window immediately so the app cannot
+        // become inaccessible.
+        let start_hidden = enable_overlay && (hotkey_service.is_some() || tray_service.is_some());
+        if start_hidden {
+            // eframe unconditionally calls `set_visible(true)` after painting
+            // the first frame; ask the platform to keep that frame invisible
+            // and hide the window again in the same frame. The hide is
+            // released on the first explicit show.
+            if let Some(handle) = window_handle {
+                platform.hide_window_before_first_frame(handle);
+            }
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
+
+        Self {
+            ui,
+            platform,
+            monitor_watcher,
+            overlay,
+            overlay_applied: None,
+            image_dialog: None,
+            exe_dialog: None,
+            process_dialog: None,
+            process_picker_watcher: None,
+            process_reload_pending: false,
+            tray_service,
+            process_watcher,
+            instance_listener,
+            hotkey_service,
+            hotkey_bindings_applied: Vec::new(),
+            quit_requested: false,
+            settings_visible: !start_hidden,
+            last_monitor_refresh: Instant::now(),
+            frame_cap,
+            window_handle,
+        }
+    }
+
+    fn start_choose_image_for(&mut self, profile_id: ProfileId, ctx: &egui::Context) {
+        if self.image_dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
+        let platform = Arc::clone(&self.platform);
+        let spawned = std::thread::Builder::new()
+            .name("cdo-image-dialog".to_owned())
+            .spawn(move || {
+                let path = platform.choose_image_file();
+                let _ = tx.send(path);
+                wake.request_repaint();
+            });
+        if let Err(error) = spawned {
+            eprintln!("image dialog: could not start the dialog thread: {error}");
+            return;
+        }
+        self.image_dialog = Some((profile_id, rx));
+    }
+
+    fn poll_image_dialog(&mut self) {
+        let Some((profile_id, rx)) = self.image_dialog.as_ref() else {
+            return;
+        };
+        let profile_id = *profile_id;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.image_dialog = None;
+                if let Some(path) = path {
+                    self.ui.apply_chosen_image(profile_id, path);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.image_dialog = None;
+            }
+        }
+    }
+
+    fn start_browse_exe_for(&mut self, profile_id: ProfileId, ctx: &egui::Context) {
+        if self.exe_dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
+        let platform = Arc::clone(&self.platform);
+        let spawned = std::thread::Builder::new()
+            .name("cdo-exe-dialog".to_owned())
+            .spawn(move || {
+                let path = platform.choose_executable_file();
+                let _ = tx.send(path);
+                wake.request_repaint();
+            });
+        if let Err(error) = spawned {
+            eprintln!("exe dialog: could not start the dialog thread: {error}");
+            return;
+        }
+        self.exe_dialog = Some((profile_id, rx));
+    }
+
+    fn poll_exe_dialog(&mut self) {
+        let Some((profile_id, rx)) = self.exe_dialog.as_ref() else {
+            return;
+        };
+        let profile_id = *profile_id;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.exe_dialog = None;
+                if let Some(path) = path {
+                    let process = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(profile_switch::normalize_process_name);
+                    if let Some(process) = process {
+                        self.ui.set_profile_process_by_id(profile_id, Some(process));
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.exe_dialog = None;
+            }
+        }
+    }
+
+    fn start_process_list(&mut self, profile_id: ProfileId, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = ctx.clone();
+        let platform = Arc::clone(&self.platform);
+        let spawned = std::thread::Builder::new()
+            .name("cdo-process-list".to_owned())
+            .spawn(move || {
+                let choices = platform.list_window_processes();
+                let _ = tx.send(choices);
+                wake.request_repaint();
+            });
+        if let Err(error) = spawned {
+            eprintln!("process list: could not start the worker thread: {error}");
+            return;
+        }
+        self.process_dialog = Some((profile_id, rx));
+        self.process_reload_pending = false;
+    }
+
+    fn start_choose_process_for(&mut self, profile_id: ProfileId, ctx: &egui::Context) {
+        if self.process_dialog.is_some() {
+            return;
+        }
+        self.start_process_list(profile_id, ctx);
+    }
+
+    fn start_process_list_refresh(&mut self, ctx: &egui::Context) {
+        let Some(profile_id) = self.ui.process_picker_profile() else {
+            return;
+        };
+        if self.process_dialog.is_some() {
+            return;
+        }
+        self.start_process_list(profile_id, ctx);
+    }
+
+    fn install_process_choices(
+        &mut self,
+        profile_id: ProfileId,
+        choices: Vec<ProcessChoice>,
+        ctx: &egui::Context,
+    ) {
+        self.ui.install_process_choices(profile_id, choices, ctx);
+        self.ensure_process_picker_watcher(ctx);
+    }
+
+    fn ensure_process_picker_watcher(&mut self, ctx: &egui::Context) {
+        if self.ui.process_picker_open() && self.process_picker_watcher.is_none() {
+            let wake_ctx = ctx.clone();
+            self.process_picker_watcher = self
+                .platform
+                .start_window_watcher(Box::new(move || wake_ctx.request_repaint()));
+        }
+    }
+
+    fn poll_process_dialog(&mut self, ctx: &egui::Context) {
+        let Some((profile_id, rx)) = self.process_dialog.as_ref() else {
+            return;
+        };
+        let profile_id = *profile_id;
+        match rx.try_recv() {
+            Ok(choices) => {
+                self.process_dialog = None;
+                // The profile may have been removed while the list was built.
+                if self.ui.profile_index(profile_id).is_some() {
+                    self.install_process_choices(profile_id, choices, ctx);
+                    if self.process_reload_pending && self.process_dialog.is_none() {
+                        self.start_process_list_refresh(ctx);
+                    }
+                } else {
+                    self.close_process_picker(ctx);
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.process_dialog = None;
+            }
+        }
+    }
+
+    fn poll_process_picker_window_events(&mut self, ctx: &egui::Context) {
+        let changed = self
+            .process_picker_watcher
+            .as_ref()
+            .is_some_and(|watcher| watcher.changed());
+        if !changed || !self.ui.process_picker_open() {
+            return;
+        }
+        if self.process_dialog.is_some() {
+            self.process_reload_pending = true;
+        } else {
+            self.start_process_list_refresh(ctx);
+        }
+    }
+
+    fn close_process_picker(&mut self, _ctx: &egui::Context) {
+        self.ui.close_process_picker();
+        self.process_picker_watcher = None;
+        self.process_dialog = None;
+        self.process_reload_pending = false;
+    }
+
+    fn sync_process_picker_state(&mut self, ctx: &egui::Context) {
+        if self.ui.process_picker_open() {
+            self.ensure_process_picker_watcher(ctx);
+        } else {
+            self.process_picker_watcher = None;
+            self.process_reload_pending = false;
+        }
+    }
+
+    fn refresh_process_state(&self) {
+        if let Some(watcher) = self.process_watcher.as_ref() {
+            watcher.refresh();
+        }
+    }
+
+    fn process_process_events(&mut self) {
+        let Some(watcher) = self.process_watcher.as_ref() else {
+            return;
+        };
+        let events = watcher.drain();
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                ProcessEvent::Foreground { exe } => self.ui.apply_foreground_process(&exe),
+            }
+        }
+    }
+
+    fn sync_overlay(&mut self) {
+        if self.overlay.is_none() {
+            return;
+        }
+        let request = self.ui.overlay_request();
+        if self.overlay_applied.as_ref() == Some(&request) {
+            return;
+        }
+        if let Some(overlay) = self.overlay.as_ref() {
+            overlay.update(request.clone());
+        }
+        self.overlay_applied = Some(request);
+    }
+
+    fn refresh_monitors(&mut self) {
+        self.last_monitor_refresh = Instant::now();
+        let new = self.platform.list_monitors();
+        self.ui.update_monitors(new);
+    }
+
+    fn sync_hotkeys(&mut self) {
+        let bindings = if self.ui.hotkey_capture_active() {
+            Vec::new()
+        } else {
+            self.ui.desired_hotkey_bindings()
+        };
+        if bindings == self.hotkey_bindings_applied {
+            return;
+        }
+        let Some(service) = self.hotkey_service.as_ref() else {
+            return;
+        };
+        service.set_bindings(bindings.clone());
+        self.hotkey_bindings_applied = bindings;
+        self.ui.clear_hotkey_registration_errors();
+    }
+
+    fn process_hotkey_events(&mut self, ctx: &egui::Context) {
+        let Some(service) = self.hotkey_service.as_ref() else {
+            return;
+        };
+        let events = service.drain();
+        if events.is_empty() {
+            return;
+        }
+        let capturing = self.ui.hotkey_capture_active();
+        for event in events {
+            match event {
+                HotkeyEvent::Report(errors) => {
+                    self.ui.set_hotkey_registration_errors(errors);
+                }
+                HotkeyEvent::Pressed(id) => {
+                    // While capturing, a press can only be a stale event from
+                    // before the bindings were suspended.
+                    if !capturing {
+                        self.apply_hotkey_action(id, ctx);
+                    }
+                }
+                HotkeyEvent::TaskbarClick => {
+                    // Clicking our taskbar button while the settings window is
+                    // active hides the window (same as the toggle hotkey).
+                    if self.settings_visible {
+                        self.hide_settings_window(ctx);
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_hotkey_action(&mut self, action_id: i32, ctx: &egui::Context) {
+        match action_id {
+            1 => self.ui.toggle_overlay_visibility(),
+            2 => self.toggle_settings_window(ctx),
+            3 => self.ui.next_profile(),
+            4 => self.quit_app(ctx),
+            other if other >= 100 => {
+                let index = (other - 100) as usize;
+                self.ui.activate_profile_and_show(index);
+            }
+            _ => {}
+        }
+    }
+
+    fn process_tray_events(&mut self, ctx: &egui::Context) {
+        let Some(service) = self.tray_service.as_ref() else {
+            return;
+        };
+        let events = service.drain();
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                TrayEvent::ToggleSettings => self.toggle_settings_window(ctx),
+                TrayEvent::ToggleOverlay => self.ui.toggle_overlay_visibility(),
+                TrayEvent::NextProfile => self.ui.next_profile(),
+                TrayEvent::Quit => self.quit_app(ctx),
+            }
+        }
+    }
+
+    fn process_instance_events(&mut self, ctx: &egui::Context) {
+        let Some(listener) = self.instance_listener.as_ref() else {
+            return;
+        };
+        let events = listener.drain();
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                InstanceEvent::ShowSettings => self.show_settings_window(ctx),
+            }
+        }
+    }
+
+    /// Hide the settings window without exiting; the app keeps running in the
+    /// background and the toggle-settings hotkey (or tray icon) restores it.
+    fn hide_settings_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.settings_visible = false;
+        self.ui.cancel_hotkey_capture();
+    }
+
+    fn show_settings_window(&mut self, ctx: &egui::Context) {
+        // Release the platform hide applied before the first frame, then show
+        // and focus the window (also covers the "visible but in the
+        // background" case, like the old implementation).
+        if let Some(handle) = self.window_handle {
+            self.platform.release_hidden_window(handle);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+        self.settings_visible = true;
+    }
+
+    /// Same semantics as the `toggle_settings_window` hotkey and old CDO:
+    /// hide only when already visible and focused, otherwise show/focus.
+    fn toggle_settings_window(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|input| input.viewport().focused == Some(true));
+        if self.settings_visible && focused {
+            self.hide_settings_window(ctx);
+        } else {
+            self.show_settings_window(ctx);
+        }
+    }
+
+    fn quit_app(&mut self, ctx: &egui::Context) {
+        self.quit_requested = true;
+        self.ui.save_config();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
+    }
+
+    fn handle_ui_requests(&mut self, ctx: &egui::Context) {
+        if let Some(profile_id) = self.ui.take_pending_image_dialog() {
+            self.start_choose_image_for(profile_id, ctx);
+        }
+        if let Some(profile_id) = self.ui.take_pending_exe_dialog() {
+            self.start_browse_exe_for(profile_id, ctx);
+        }
+        if let Some(profile_id) = self.ui.take_pending_process_dialog() {
+            self.start_choose_process_for(profile_id, ctx);
+        }
+        if let Some(path) = self.ui.take_pending_reveal_path() {
+            self.platform.reveal_in_file_manager(&path);
+        }
+        if self.ui.take_process_refresh_request() {
+            self.refresh_process_state();
+        }
+        self.sync_process_picker_state(ctx);
+    }
+
+    fn sync_tray_state(&self) {
+        if let Some(tray) = self.tray_service.as_ref() {
+            tray.set_hide_overlay(self.ui.hide_overlay_visible());
+            tray.set_dark_theme(self.ui.theme_dark());
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Track the outer top-left in logical points; it is saved on exit and
+        // passed back to ViewportBuilder::with_position on the next launch.
+        if let Some(rect) = ctx.input(|input| input.viewport().outer_rect) {
+            self.ui
+                .set_window_position((rect.min.x.round() as i32, rect.min.y.round() as i32));
+        }
+
+        self.poll_image_dialog();
+        self.poll_exe_dialog();
+        self.poll_process_dialog(ctx);
+        self.poll_process_picker_window_events(ctx);
+        self.sync_process_picker_state(ctx);
+        self.ui.poll_previews();
+
+        // The title-bar close button and Alt+F4 hide the window instead of
+        // exiting: the app exits only through Quit (hotkey or tray).
+        if ctx.input(|input| input.viewport().close_requested()) {
+            // If neither global hotkeys nor a tray icon are available, closing
+            // must still exit or there would be no way to restore the app.
+            let can_restore = self.hotkey_service.is_some() || self.tray_service.is_some();
+            if self.quit_requested || !can_restore {
+                self.ui.save_config();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_settings_window(ctx);
+            }
+        }
+
+        // Tray/instance events are handled in `logic()` because it also runs
+        // while the settings window is hidden (eframe's logic-only pass).
+        self.process_instance_events(ctx);
+        self.process_tray_events(ctx);
+        self.process_hotkey_events(ctx);
+        self.process_process_events();
+        if self.settings_visible {
+            self.ui.process_hotkey_field_right_clicks(ctx);
+            self.ui.process_hotkey_capture(ctx);
+        }
+
+        let monitor_event = self
+            .monitor_watcher
+            .as_ref()
+            .is_some_and(|watcher| watcher.changed());
+        let fallback_due = self.monitor_watcher.is_none()
+            && self.last_monitor_refresh.elapsed() >= MONITOR_REFRESH_INTERVAL;
+        #[cfg(debug_assertions)]
+        if monitor_event {
+            eprintln!("monitors: display-change event received");
+        }
+        if monitor_event || fallback_due {
+            self.refresh_monitors();
+        }
+
+        self.sync_tray_state();
+        self.sync_hotkeys();
+        self.sync_overlay();
+
+        let refresh_hz = ctx.input(|input| input.viewport().monitor_refresh_rate);
+        #[cfg(debug_assertions)]
+        let old_hz = self.frame_cap.hz();
+        self.frame_cap.set_refresh(refresh_hz);
+        #[cfg(debug_assertions)]
+        if old_hz != self.frame_cap.hz() {
+            eprintln!(
+                "frame cap: {old_hz} -> {} Hz (monitor {refresh_hz:?})",
+                self.frame_cap.hz()
+            );
+        }
+        self.frame_cap.wait();
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui.save_config();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ui.show(ui);
+        let ctx = ui.ctx().clone();
+        self.handle_ui_requests(&ctx);
+        self.sync_hotkeys();
+        self.sync_tray_state();
+    }
+}

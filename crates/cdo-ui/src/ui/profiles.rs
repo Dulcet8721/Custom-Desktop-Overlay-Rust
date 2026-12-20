@@ -9,7 +9,7 @@ use super::*;
 
 /// Everything needed to paint one profile row or its floating drag copy.
 pub(super) struct RowData {
-    pub(super) id: u64,
+    pub(super) id: ProfileId,
     pub(super) name: String,
     pub(super) subtitle: String,
     pub(super) preview: Option<PreviewEntry>,
@@ -226,7 +226,7 @@ pub(super) fn paint_profile_placeholder(
     );
 }
 
-impl OverlayApp {
+impl SettingsUi {
     pub(super) fn profiles_tab(&mut self, ui: &mut egui::Ui) {
         let add_height = 28.0;
         let row_spacing = ui.spacing().item_spacing.y;
@@ -438,8 +438,8 @@ impl OverlayApp {
             preview_error,
             has_image,
             previews_enabled,
-            selected: self.selected_profile == Some(index),
-            active: self.active_profile == Some(index),
+            selected: self.selected_profile == Some(profile.id),
+            active: self.active_profile == Some(profile.id),
         }
     }
 
@@ -640,7 +640,7 @@ impl OverlayApp {
                 if let Some(profile) = self.profiles.get(index)
                     && let Some(path) = self.resolve_image_path(profile)
                 {
-                    self.platform.reveal_in_file_manager(&path);
+                    self.pending_reveal_path = Some(path);
                 }
             }
             ProfileAction::Remove(index) => self.remove_profile(index),
@@ -649,11 +649,12 @@ impl OverlayApp {
         // Removal, move or duplicate can change which profile wins a process
         // match or the fallback selection.
         self.process_binding_error = None;
-        self.refresh_process_state();
+        self.process_refresh_requested = true;
     }
 
-    /// Reorder a profile together with its per-profile hotkey and keep every
-    /// index-based selection pointing at the same logical profile.
+    /// Reorder a profile together with its per-profile hotkey. Active,
+    /// selected and fallback profiles are stored by stable ID, so they stay
+    /// pointing at the same logical profile without any index remapping.
     pub(super) fn move_profile(&mut self, from: usize, insert_at: usize) {
         #[cfg(debug_assertions)]
         eprintln!("profile move: from={from} insert_at={insert_at}");
@@ -667,37 +668,31 @@ impl OverlayApp {
         self.profiles.insert(insert_at, profile);
         self.profile_hotkeys.insert(insert_at, hotkey);
 
-        let remap = |slot: &mut Option<usize>| {
-            if let Some(old) = *slot {
-                *slot = Some(remap_reordered_index(old, from, insert_at));
-            }
-        };
-        remap(&mut self.active_profile);
-        remap(&mut self.selected_profile);
-        remap(&mut self.fallback_profile);
-        if let Some(selected) = self.selected_profile {
+        if let Some(selected) = self.selected_profile_index() {
             self.monitor_selection = self.profiles[selected].monitor;
         }
     }
 
     /// Keep the monitor highlight in sync when another profile is opened.
     pub(super) fn select_profile(&mut self, index: usize) {
-        if self.selected_profile != Some(index)
-            && let Some(profile) = self.profiles.get(index)
-        {
+        let Some(profile) = self.profiles.get(index) else {
+            return;
+        };
+        let id = profile.id;
+        if self.selected_profile != Some(id) {
             self.monitor_selection = profile.monitor;
         }
-        self.selected_profile = Some(index);
+        self.selected_profile = Some(id);
     }
 
     /// Make a profile active and keep the list focused on it. Hotkey and
     /// process-based switching should go through this method as well, so the
     /// currently shown profile is always selected for editing.
     pub(super) fn set_active_profile(&mut self, index: usize) {
-        if index >= self.profiles.len() {
+        let Some(profile) = self.profiles.get(index) else {
             return;
-        }
-        self.active_profile = Some(index);
+        };
+        self.active_profile = Some(profile.id);
         self.select_profile(index);
     }
 
@@ -705,7 +700,7 @@ impl OverlayApp {
         let index = self.profiles.len();
         let name = format!("Profile {}", index + 1);
         let id = self.next_profile_id;
-        self.next_profile_id = self.next_profile_id.saturating_add(1);
+        self.next_profile_id = self.next_profile_id.next();
         self.profiles.push(Profile {
             id,
             name: name.clone(),
@@ -724,14 +719,14 @@ impl OverlayApp {
             enabled: false,
         });
         if self.fallback_profile.is_none() {
-            self.fallback_profile = Some(index);
+            self.fallback_profile = Some(id);
         }
         // Only select the new profile for editing; activation stays explicit
         // (double-click/context menu, profile hotkey or process switch).
         self.select_profile(index);
         self.profiles_scroll_to_end = true;
         // Adding a profile can change the fallback target/priority.
-        self.refresh_process_state();
+        self.process_refresh_requested = true;
     }
 
     pub(super) fn duplicate_profile(&mut self, index: usize) {
@@ -740,7 +735,7 @@ impl OverlayApp {
         }
         let mut profile = self.profiles[index].clone();
         profile.id = self.next_profile_id;
-        self.next_profile_id = self.next_profile_id.saturating_add(1);
+        self.next_profile_id = self.next_profile_id.next();
         profile.name = format!("{} copy", profile.name);
         profile.process = None;
         let new_index = self.profiles.len();
@@ -758,40 +753,25 @@ impl OverlayApp {
     }
 
     pub(super) fn remove_profile(&mut self, index: usize) {
-        if index >= self.profiles.len() {
+        let Some(removed) = self.profiles.get(index).map(|profile| profile.id) else {
             return;
-        }
+        };
         self.profiles.remove(index);
         self.profile_hotkeys.remove(index);
 
-        self.active_profile = match self.active_profile {
-            Some(active) if active == index => None,
-            Some(active) if active > index => Some(active - 1),
-            other => other,
-        };
-        self.selected_profile = match self.selected_profile {
-            Some(selected) if selected == index => {
-                if self.profiles.is_empty() {
-                    None
-                } else {
-                    Some(index.min(self.profiles.len() - 1))
-                }
-            }
-            Some(selected) if selected > index => Some(selected - 1),
-            other => other,
-        };
-        self.fallback_profile = match self.fallback_profile {
-            Some(profile) if profile == index => {
-                if self.profiles.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                }
-            }
-            Some(profile) if profile > index => Some(profile - 1),
-            other => other,
-        };
-        if let Some(selected) = self.selected_profile {
+        if self.active_profile == Some(removed) {
+            self.active_profile = None;
+        }
+        if self.selected_profile == Some(removed) {
+            self.selected_profile = self
+                .profiles
+                .get(index.min(self.profiles.len().saturating_sub(1)))
+                .map(|profile| profile.id);
+        }
+        if self.fallback_profile == Some(removed) {
+            self.fallback_profile = self.profiles.first().map(|profile| profile.id);
+        }
+        if let Some(selected) = self.selected_profile_index() {
             self.monitor_selection = self.profiles[selected].monitor;
         }
         self.prune_previews();

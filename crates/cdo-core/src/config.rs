@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::ids::{MonitorId, ProfileId};
+
 pub const CONFIG_FILE_NAME: &str = "settings.toml";
 
 #[derive(Clone, Debug, Deserialize)]
@@ -48,7 +50,7 @@ impl WindowConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProfilesConfig {
-    pub active: Option<u64>,
+    pub active: Option<ProfileId>,
     #[serde(rename = "profile")]
     pub profiles: Vec<ProfileConfig>,
 }
@@ -56,13 +58,13 @@ pub struct ProfilesConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct ProfileConfig {
-    pub id: u64,
+    pub id: ProfileId,
     pub name: String,
     pub image: Option<String>,
     pub process: Option<String>,
     /// Stable monitor id in short config form: `"DISPLAY1"` for `\\.\DISPLAY1`.
     /// A missing or unknown monitor falls back to the first detected monitor.
-    pub monitor: Option<String>,
+    pub monitor: Option<MonitorId>,
     pub offset_x: i32,
     pub offset_y: i32,
     pub scale: f32,
@@ -107,7 +109,7 @@ pub struct GlobalHotkeyConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProfileHotkeyConfig {
-    pub profile_id: u64,
+    pub profile_id: ProfileId,
     pub key: String,
     pub enabled: bool,
 }
@@ -119,7 +121,7 @@ pub struct GeneralConfig {
     pub theme: String,
     pub auto_switch_profiles: bool,
     pub fallback_mode: String,
-    pub fallback_profile: Option<u64>,
+    pub fallback_profile: Option<ProfileId>,
     /// Master switch for previews in the profile list and Profile Settings.
     pub previews: bool,
     /// Animate GIF previews in Profile Settings (child of `previews`).
@@ -156,7 +158,7 @@ impl Default for RendererConfig {
 impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
-            id: 1,
+            id: ProfileId::new(1),
             name: "Profile".to_owned(),
             image: None,
             process: None,
@@ -355,11 +357,11 @@ pub fn format_config(config: &AppConfig) -> String {
 
     out.push_str("\n[profiles]\n");
     if let Some(active) = config.profiles.active {
-        key_int(&mut out, "active", active as i64);
+        key_int(&mut out, "active", active.get() as i64);
     }
     for profile in &config.profiles.profiles {
         out.push_str("\n[[profiles.profile]]\n");
-        key_int(&mut out, "id", profile.id as i64);
+        key_int(&mut out, "id", profile.id.get() as i64);
         key_string(&mut out, "name", &profile.name);
         if let Some(image) = &profile.image {
             key_string(&mut out, "image", image);
@@ -368,7 +370,7 @@ pub fn format_config(config: &AppConfig) -> String {
             key_string(&mut out, "process", process);
         }
         if let Some(monitor) = &profile.monitor {
-            key_string(&mut out, "monitor", monitor);
+            key_string(&mut out, "monitor", monitor.as_str());
         }
         key_int(&mut out, "offset_x", i64::from(profile.offset_x));
         key_int(&mut out, "offset_y", i64::from(profile.offset_y));
@@ -383,7 +385,7 @@ pub fn format_config(config: &AppConfig) -> String {
     }
     for hotkey in &config.hotkey.profiles {
         out.push_str("\n[[hotkey.profile]]\n");
-        key_int(&mut out, "profile_id", hotkey.profile_id as i64);
+        key_int(&mut out, "profile_id", hotkey.profile_id.get() as i64);
         key_string(&mut out, "key", &hotkey.key);
         key_bool(&mut out, "enabled", hotkey.enabled);
     }
@@ -397,7 +399,7 @@ pub fn format_config(config: &AppConfig) -> String {
     );
     key_string(&mut out, "fallback_mode", &config.general.fallback_mode);
     if let Some(profile) = config.general.fallback_profile {
-        key_int(&mut out, "fallback_profile", profile as i64);
+        key_int(&mut out, "fallback_profile", profile.get() as i64);
     }
     key_bool(&mut out, "previews", config.general.previews);
     key_bool(
@@ -522,17 +524,17 @@ mod tests {
             x: Some(1072),
             y: Some(480),
         };
-        config.profiles.active = Some(1);
+        config.profiles.active = Some(ProfileId::new(1));
         config.profiles.profiles.push(ProfileConfig {
-            id: 1,
+            id: ProfileId::new(1),
             name: "Roundtrip".to_owned(),
-            monitor: Some("DISPLAY1".to_owned()),
+            monitor: Some(MonitorId::new("DISPLAY1")),
             image: Some(r"C:\Users\O'Brien\Pictures\pic.png".to_owned()),
             scale: 0.934,
             ..ProfileConfig::default()
         });
         config.hotkey.profiles.push(ProfileHotkeyConfig {
-            profile_id: 1,
+            profile_id: ProfileId::new(1),
             key: String::new(),
             enabled: true,
         });
@@ -553,7 +555,10 @@ mod tests {
         assert_eq!(loaded.config.window.position(), Some((1072, 480)));
         assert_eq!(loaded.config.profiles.profiles[0].name, "Roundtrip");
         assert_eq!(
-            loaded.config.profiles.profiles[0].monitor.as_deref(),
+            loaded.config.profiles.profiles[0]
+                .monitor
+                .as_ref()
+                .map(MonitorId::as_str),
             Some("DISPLAY1")
         );
         assert_eq!(
@@ -561,7 +566,10 @@ mod tests {
             Some(r"C:\Users\O'Brien\Pictures\pic.png")
         );
         assert_eq!(loaded.config.profiles.profiles[0].scale, 0.93);
-        assert_eq!(loaded.config.hotkey.profiles[0].profile_id, 1);
+        assert_eq!(
+            loaded.config.hotkey.profiles[0].profile_id,
+            ProfileId::new(1)
+        );
         assert_eq!(loaded.config.hotkey.profiles[0].key, "");
         cleanup(&path);
     }
@@ -609,7 +617,10 @@ scale = 1.0
 "#;
         let config: AppConfig = toml::from_str(text).expect("parse profile monitors");
         assert_eq!(
-            config.profiles.profiles[0].monitor.as_deref(),
+            config.profiles.profiles[0]
+                .monitor
+                .as_ref()
+                .map(MonitorId::as_str),
             Some("DISPLAY2")
         );
         assert_eq!(config.profiles.profiles[1].monitor, None);

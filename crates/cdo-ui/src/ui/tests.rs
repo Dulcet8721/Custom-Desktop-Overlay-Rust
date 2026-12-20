@@ -131,19 +131,6 @@ fn saved_empty_hotkey_stays_unassigned() {
 }
 
 #[test]
-fn reorder_remaps_surviving_indices() {
-    // [A, B, C] -> drag A (0) after C (insert at 2) -> [B, C, A].
-    assert_eq!(remap_reordered_index(0, 0, 2), 2);
-    assert_eq!(remap_reordered_index(1, 0, 2), 0);
-    assert_eq!(remap_reordered_index(2, 0, 2), 1);
-
-    // [A, B, C] -> drag C (2) before A (insert at 0) -> [C, A, B].
-    assert_eq!(remap_reordered_index(0, 2, 0), 1);
-    assert_eq!(remap_reordered_index(1, 2, 0), 2);
-    assert_eq!(remap_reordered_index(2, 2, 0), 0);
-}
-
-#[test]
 fn global_hotkey_action_ids_match_labels_in_order() {
     let ids: Vec<Option<i32>> = GLOBAL_HOTKEY_LABELS
         .iter()
@@ -427,9 +414,9 @@ fn startup_resolves_process_fallback_before_first_overlay_request() {
             foreground
         ));
         let mut config = AppConfig::first_run();
-        config.profiles.active = Some(1);
+        config.profiles.active = Some(ProfileId::new(1));
         config.profiles.profiles.push(ProfileConfig {
-            id: 1,
+            id: ProfileId::new(1),
             name: "Game".to_owned(),
             image: None,
             process: Some("game.exe".to_owned()),
@@ -440,20 +427,10 @@ fn startup_resolves_process_fallback_before_first_overlay_request() {
         });
         config.general.auto_switch_profiles = true;
         config.general.fallback_mode = "hide_overlay".to_owned();
-        let platform: PlatformHandle = std::sync::Arc::new(
-            cdo_platform::FakePlatform::with_foreground_process(foreground),
-        );
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx);
-        let app = OverlayApp::new_with_config(
-            &cc,
-            "test".to_owned(),
-            FrameCap::new(None),
-            platform,
-            config,
-            config_path.clone(),
-            None,
-        );
+        let mut app = SettingsUi::new(&cc, config, Some(config_path.clone()), Vec::new());
+        app.apply_foreground_process(foreground);
         (app, config_path)
     };
 
@@ -462,7 +439,7 @@ fn startup_resolves_process_fallback_before_first_overlay_request() {
         app.hide_overlay,
         "non-matching foreground must hide overlay at startup"
     );
-    assert_eq!(app.active_profile, Some(0));
+    assert_eq!(app.active_profile, Some(ProfileId::new(1)));
     drop(app);
     let _ = std::fs::remove_file(path);
 
@@ -471,7 +448,7 @@ fn startup_resolves_process_fallback_before_first_overlay_request() {
         !app.hide_overlay,
         "matching foreground must keep overlay visible"
     );
-    assert_eq!(app.active_profile, Some(0));
+    assert_eq!(app.active_profile, Some(ProfileId::new(1)));
     drop(app);
     let _ = std::fs::remove_file(path);
 }

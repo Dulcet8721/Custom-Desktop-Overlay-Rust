@@ -1,22 +1,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Align, Color32, Rect, Sense, Vec2, vec2};
-use raw_window_handle::HasWindowHandle;
 
 use cdo_core::config::{self, AppConfig, ProfileConfig};
-use cdo_core::frame_cap::FrameCap;
 use cdo_core::geometry::{self, RectI};
 use cdo_core::hotkeys;
+use cdo_core::ids::{MonitorId, ProfileId};
 use cdo_core::media;
-use cdo_core::profile_switch::{self, FallbackMode, SwitchProfile};
-use cdo_platform::{
-    HotkeyBinding, HotkeyService, InstanceEvent, InstanceListener, MonitorInfo, MonitorWatcher,
-    NativeWindowHandle, OverlayRequest, OverlayService, PlatformHandle, ProcessChoice,
-    ProcessWatcher, TrayEvent, TrayService, WindowWatcher,
-};
+use cdo_core::profile_switch::{self, FallbackMode};
+use cdo_platform::{MonitorInfo, OverlayRequest, ProcessChoice};
 
 use crate::preview_cache::PreviewCache;
 
@@ -40,7 +34,6 @@ const ROW_HEIGHT: f32 = 46.0;
 const SCROLL_GUTTER: i8 = 7;
 const SCROLL_BAR_WIDTH: f32 = 4.0;
 const CONTENT_MARGIN: i8 = 3;
-const MONITOR_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_PROFILE_NAME_CHARS: usize = 100;
 const TOOLTIP_WIDTH: f32 = 300.0;
 const COMBO_WIDTH: f32 = 120.0;
@@ -69,7 +62,7 @@ const SCROLL_BAR_EDGE_INSET: f32 = 6.0;
 /// preview slot is derived from the pointer position every frame, so the
 /// index of the dragged row never goes stale while neighbours shift.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DraggedProfile(u64);
+struct DraggedProfile(ProfileId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DragPreview {
@@ -86,7 +79,7 @@ struct DragPreview {
 /// jumping its centre to the cursor.
 #[derive(Clone, Copy)]
 struct DragAnchor {
-    profile_id: u64,
+    profile_id: ProfileId,
     offset: Vec2,
 }
 
@@ -132,14 +125,14 @@ impl Tab {
 }
 
 struct ProfilePicker {
-    profile_id: u64,
+    profile_id: ProfileId,
     choices: Vec<ProcessChoice>,
     icon_textures: HashMap<String, egui::TextureHandle>,
 }
 
 #[derive(Clone)]
 struct Profile {
-    id: u64,
+    id: ProfileId,
     name: String,
     image: Option<String>,
     process: Option<String>,
@@ -176,61 +169,36 @@ enum ProfileAction {
     Move { from: usize, insert_at: usize },
 }
 
-pub struct OverlayApp {
+pub struct SettingsUi {
     tab: Tab,
     dark: bool,
     profiles: Vec<Profile>,
-    active_profile: Option<usize>,
-    selected_profile: Option<usize>,
+    active_profile: Option<ProfileId>,
+    selected_profile: Option<ProfileId>,
     monitor_selection: usize,
     hide_overlay: bool,
     auto_switch_profiles: bool,
     fallback_mode: FallbackMode,
-    fallback_profile: Option<usize>,
+    fallback_profile: Option<ProfileId>,
     global_hotkeys: Vec<Hotkey>,
     profile_hotkeys: Vec<Hotkey>,
     monitors: Vec<MonitorInfo>,
-    monitor_watcher: Option<Box<dyn MonitorWatcher>>,
-    platform: PlatformHandle,
-    /// Native window handle used to keep the window hidden during
-    /// hidden-in-tray startup until the user first shows it.
-    window_handle: Option<NativeWindowHandle>,
     previews: PreviewCache,
-    image_notice: Option<(u64, String)>,
+    image_notice: Option<(ProfileId, String)>,
     profiles_scroll_override: Option<f32>,
     profiles_scroll_to_end: bool,
     focus_name_field: bool,
-    last_monitor_refresh: Instant,
-    next_profile_id: u64,
+    next_profile_id: ProfileId,
     config_path: Option<PathBuf>,
     renderer: config::RendererConfig,
     config_saved: bool,
-    frame_cap: FrameCap,
-    overlay: Option<Box<dyn OverlayService>>,
-    overlay_applied: Option<OverlayRequest>,
     overlay_reload_token: u64,
-    /// Profile ID and result channel of an image dialog running on a worker
-    /// thread, polled in `logic()`.
-    image_dialog: Option<(u64, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
-    /// Same pattern for Browse .exe in Process binding.
-    exe_dialog: Option<(u64, std::sync::mpsc::Receiver<Option<PathBuf>>)>,
-    /// Worker thread listing visible processes for "Choose running process...".
-    process_dialog: Option<(u64, std::sync::mpsc::Receiver<Vec<ProcessChoice>>)>,
     /// Modal list of running processes waiting for the user's choice.
     process_picker: Option<ProfilePicker>,
-    /// Window open/close listener active only while the picker is open.
-    process_picker_watcher: Option<Box<dyn WindowWatcher>>,
-    /// A window event arrived while the picker list was already reloading.
-    process_reload_pending: bool,
     /// Duplicate process-binding rejection, keyed by target profile id.
-    process_binding_error: Option<(u64, String)>,
+    process_binding_error: Option<(ProfileId, String)>,
     previews_enabled: bool,
     animate_gif_previews: bool,
-    tray_service: Option<Box<dyn TrayService>>,
-    process_watcher: Option<Box<dyn ProcessWatcher>>,
-    instance_listener: Option<Box<dyn InstanceListener>>,
-    hotkey_service: Option<Box<dyn HotkeyService>>,
-    hotkey_bindings_applied: Vec<HotkeyBinding>,
     hotkey_registration_errors: HashMap<i32, String>,
     hotkey_capture: Option<HotkeySlot>,
     hotkey_capture_error: Option<String>,
@@ -246,105 +214,45 @@ pub struct OverlayApp {
     /// Row whose checkbox enable was refused because another enabled row
     /// already owns its shortcut.
     hotkey_enable_error: Option<HotkeySlot>,
-    /// Set by the Quit hotkey or tray menu so the close-request handler lets
-    /// the window close instead of hiding it.
-    quit_requested: bool,
-    settings_visible: bool,
     /// Last known outer top-left of the settings window in logical points,
     /// persisted as `[window] x/y` so the next launch reopens in place.
     window_position: Option<(i32, i32)>,
+    /// The foreground process changed or a binding was edited; the
+    /// orchestrator must re-evaluate switching once.
+    process_refresh_requested: bool,
+    /// Pending native image dialog request for this profile.
+    pending_image_dialog: Option<ProfileId>,
+    /// Pending native "Browse .exe..." dialog request for this profile.
+    pending_exe_dialog: Option<ProfileId>,
+    /// Pending process-picker list worker request for this profile.
+    pending_process_dialog: Option<ProfileId>,
+    /// Pending "show in file manager" request.
+    pending_reveal_path: Option<PathBuf>,
 }
 
-impl OverlayApp {
-    #[allow(dead_code)] // Used by the benchmark binary, not by main.rs.
+impl SettingsUi {
+    /// Build the settings UI state from the persisted config and the initial
+    /// monitor list. Platform services and the event loop live in `cdo-app`.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        renderer: String,
-        frame_cap: FrameCap,
-        platform: PlatformHandle,
-    ) -> Self {
-        // The benchmark measures the settings window only, without an overlay.
-        Self::build(
-            cc,
-            renderer,
-            frame_cap,
-            platform,
-            AppConfig::first_run(),
-            None,
-            false,
-            None,
-        )
-    }
-
-    #[allow(dead_code)] // Used by main.rs, not by the benchmark binary.
-    pub fn new_with_config(
-        cc: &eframe::CreationContext<'_>,
-        renderer: String,
-        frame_cap: FrameCap,
-        platform: PlatformHandle,
-        config: AppConfig,
-        config_path: PathBuf,
-        instance_listener: Option<Box<dyn InstanceListener>>,
-    ) -> Self {
-        Self::build(
-            cc,
-            renderer,
-            frame_cap,
-            platform,
-            config,
-            Some(config_path),
-            true,
-            instance_listener,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        cc: &eframe::CreationContext<'_>,
-        renderer: String,
-        frame_cap: FrameCap,
-        platform: PlatformHandle,
         config: AppConfig,
         config_path: Option<PathBuf>,
-        enable_overlay: bool,
-        instance_listener: Option<Box<dyn InstanceListener>>,
+        monitors: Vec<MonitorInfo>,
     ) -> Self {
         cc.egui_ctx.all_styles_mut(shared_style);
 
-        eprintln!("renderer: {renderer}");
-
-        let window_handle = cc
-            .window_handle()
-            .ok()
-            .map(|handle| NativeWindowHandle::new(handle.as_raw()));
-
-        let monitors = platform.list_monitors();
-        eprintln!("monitors: {} detected", monitors.len());
-        #[cfg(debug_assertions)]
-        for monitor in &monitors {
-            eprintln!("monitor: {}", monitor.label());
-        }
-
         let previews = PreviewCache::new(cc.egui_ctx.clone());
-        let monitor_watcher = platform.start_monitor_watcher({
-            let ctx = cc.egui_ctx.clone();
-            Box::new(move || ctx.request_repaint())
-        });
-        if monitor_watcher.is_none() {
-            eprintln!("monitors: display-change watcher unavailable; polling instead");
-        }
-
         let mut used_ids = HashSet::new();
-        let mut max_id = 0u64;
+        let mut max_id = ProfileId::new(0);
         let mut profiles = Vec::with_capacity(config.profiles.profiles.len());
 
         for (index, profile) in config.profiles.profiles.iter().enumerate() {
             let mut id = profile.id;
             // IDs are 1-based; zero and duplicates are replaced by a free ID.
-            if id == 0 || !used_ids.insert(id) {
-                let mut candidate = max_id.saturating_add(1);
-                while candidate == 0 || used_ids.contains(&candidate) {
-                    candidate = candidate.saturating_add(1);
+            if id.get() == 0 || !used_ids.insert(id) {
+                let mut candidate = max_id.next();
+                while candidate.get() == 0 || used_ids.contains(&candidate) {
+                    candidate = candidate.next();
                 }
                 id = candidate;
                 used_ids.insert(id);
@@ -354,11 +262,11 @@ impl OverlayApp {
             let name = sanitize_profile_name(&profile.name, index);
             let monitor = profile
                 .monitor
-                .as_deref()
+                .as_ref()
                 .and_then(|id| {
-                    monitors
-                        .iter()
-                        .position(|monitor| config::short_monitor_id(&monitor.id) == id)
+                    monitors.iter().position(|monitor| {
+                        config::short_monitor_id(monitor.id.as_str()) == id.as_str()
+                    })
                 })
                 .unwrap_or(0);
 
@@ -378,9 +286,9 @@ impl OverlayApp {
         }
 
         let next_profile_id = if profiles.is_empty() {
-            1
+            ProfileId::new(1)
         } else {
-            max_id.saturating_add(1)
+            max_id.next()
         };
         let mut profile_hotkeys: Vec<Hotkey> = profiles
             .iter()
@@ -438,179 +346,54 @@ impl OverlayApp {
             );
         }
 
-        let mut active_profile = config
+        let active_profile = config
             .profiles
             .active
-            .and_then(|id| profiles.iter().position(|profile| profile.id == id));
+            .filter(|id| profiles.iter().any(|profile| profile.id == *id));
         let fallback_profile = config
             .general
             .fallback_profile
-            .and_then(|id| profiles.iter().position(|profile| profile.id == id))
-            .or_else(|| (!profiles.is_empty()).then_some(0));
+            .filter(|id| profiles.iter().any(|profile| profile.id == *id))
+            .or_else(|| profiles.first().map(|profile| profile.id));
         let fallback_mode = FallbackMode::from_config(&config.general.fallback_mode);
-        // Resolve the current foreground process once before the first overlay
-        // request. Otherwise a process-bound active profile with a
-        // `hide_overlay` fallback would flash on screen at startup until the
-        // first foreground event arrives. This is a single initial read, not
-        // polling: later changes come from the event-driven watcher.
-        let mut hide_overlay = false;
-        if enable_overlay
-            && config.general.auto_switch_profiles
-            && let Some(exe) = platform.foreground_process()
-        {
-            let switch_profiles: Vec<SwitchProfile> = profiles
-                .iter()
-                .map(|profile| SwitchProfile {
-                    id: profile.id,
-                    process: profile.process.clone(),
-                })
-                .collect();
-            let active_profile_id = active_profile
-                .and_then(|index| profiles.get(index))
-                .map(|profile| profile.id);
-            let fallback_profile_id = fallback_profile
-                .and_then(|index| profiles.get(index))
-                .map(|profile| profile.id);
-            let action = profile_switch::resolve_switch(
-                true,
-                Some(exe.as_str()),
-                active_profile_id,
-                &switch_profiles,
-                fallback_mode,
-                fallback_profile_id,
-            );
-            apply_switch_action(action, &profiles, &mut active_profile, &mut hide_overlay);
-        }
         // With no active profile yet, the first profile is only highlighted so
         // Profile Settings stays reachable; it does not become active until
         // the user activates it explicitly.
-        let selected_profile = active_profile.or_else(|| (!profiles.is_empty()).then_some(0));
+        let selected_profile =
+            active_profile.or_else(|| profiles.first().map(|profile| profile.id));
         let monitor_selection = selected_profile
-            .and_then(|index| profiles.get(index))
+            .and_then(|id| profiles.iter().find(|profile| profile.id == id))
             .map(|profile| profile.monitor)
             .unwrap_or(0);
 
-        let overlay = if enable_overlay {
-            let overlay = platform.start_overlay();
-            if overlay.is_none() {
-                eprintln!("overlay: could not start the overlay window thread");
-            }
-            overlay
-        } else {
-            None
-        };
-
-        // Global hotkeys live on their own hidden window thread; its wake
-        // callback requests a repaint, which also ticks `logic()` while the
-        // settings window is hidden.
-        let hotkey_service = if enable_overlay {
-            let wake_ctx = cc.egui_ctx.clone();
-            let service =
-                platform.start_hotkey_service(Box::new(move || wake_ctx.request_repaint()));
-            if service.is_none() {
-                eprintln!("hotkeys: could not start the global hotkey listener");
-            }
-            service
-        } else {
-            None
-        };
-
-        let tray_service = if enable_overlay {
-            let wake_ctx = cc.egui_ctx.clone();
-            let service = platform.start_tray_service(
-                Box::new(move || wake_ctx.request_repaint()),
-                config.general.theme != "light",
-            );
-            if service.is_none() {
-                eprintln!("tray: could not start the system tray icon");
-            }
-            service
-        } else {
-            None
-        };
-
-        let process_watcher = if enable_overlay {
-            let wake_ctx = cc.egui_ctx.clone();
-            let service =
-                platform.start_process_watcher(Box::new(move || wake_ctx.request_repaint()));
-            if service.is_none() {
-                eprintln!("process watcher: could not start the foreground listener");
-            }
-            service
-        } else {
-            None
-        };
-
-        if let Some(listener) = &instance_listener {
-            let wake_ctx = cc.egui_ctx.clone();
-            listener.set_wake(Box::new(move || wake_ctx.request_repaint()));
-        }
-
-        // Normal launch is hidden in the tray. If neither tray nor global
-        // hotkeys could start, show the window immediately so the app cannot
-        // become inaccessible.
-        let start_hidden = enable_overlay && (hotkey_service.is_some() || tray_service.is_some());
-        if start_hidden {
-            // eframe unconditionally calls `set_visible(true)` after painting
-            // the first frame; ask the platform to keep that frame invisible
-            // and hide the window again in the same frame, so a normal launch
-            // stays in the tray from the start. The hide is released on the
-            // first explicit show.
-            if let Some(handle) = window_handle {
-                platform.hide_window_before_first_frame(handle);
-            }
-            cc.egui_ctx
-                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        } else {
-            cc.egui_ctx
-                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        }
-
-        let app = Self {
+        let ui = Self {
             tab: Tab::Profiles,
             dark: config.general.theme != "light",
             profiles,
             active_profile,
             selected_profile,
             monitor_selection,
-            hide_overlay,
+            hide_overlay: false,
             auto_switch_profiles: config.general.auto_switch_profiles,
             fallback_mode,
             fallback_profile,
             global_hotkeys,
             profile_hotkeys,
             monitors,
-            monitor_watcher,
-            platform,
-            window_handle,
             previews,
             image_notice: None,
             profiles_scroll_override: None,
             profiles_scroll_to_end: false,
             focus_name_field: false,
-            last_monitor_refresh: Instant::now(),
             next_profile_id,
             config_path,
             renderer: config.renderer.clone(),
             config_saved: false,
-            frame_cap,
-            overlay,
-            overlay_applied: None,
             overlay_reload_token: 0,
-            image_dialog: None,
-            exe_dialog: None,
-            process_dialog: None,
             process_picker: None,
-            process_picker_watcher: None,
-            process_reload_pending: false,
             process_binding_error: None,
             previews_enabled: config.general.previews,
             animate_gif_previews: config.general.animate_gif_previews,
-            tray_service,
-            process_watcher,
-            instance_listener,
-            hotkey_service,
-            hotkey_bindings_applied: Vec::new(),
             hotkey_registration_errors: HashMap::new(),
             hotkey_capture: None,
             hotkey_capture_error: None,
@@ -618,12 +401,47 @@ impl OverlayApp {
             hotkey_field_rects: Vec::new(),
             hotkey_reset_error: None,
             hotkey_enable_error: None,
-            quit_requested: false,
-            settings_visible: !start_hidden,
             window_position: config.window.position(),
+            process_refresh_requested: false,
+            pending_image_dialog: None,
+            pending_exe_dialog: None,
+            pending_process_dialog: None,
+            pending_reveal_path: None,
         };
-        app.apply_theme(&cc.egui_ctx);
-        app
+        ui.apply_theme(&cc.egui_ctx);
+        ui
+    }
+
+    /// Index of a profile by its stable ID (transient UI iteration helper).
+    pub fn profile_index(&self, id: ProfileId) -> Option<usize> {
+        self.profiles.iter().position(|profile| profile.id == id)
+    }
+
+    pub fn active_profile_index(&self) -> Option<usize> {
+        self.active_profile.and_then(|id| self.profile_index(id))
+    }
+
+    pub fn selected_profile_index(&self) -> Option<usize> {
+        self.selected_profile.and_then(|id| self.profile_index(id))
+    }
+
+    /// Replace the detected monitor list and keep every profile selection
+    /// pointing at the same physical display by stable id.
+    pub fn update_monitors(&mut self, new: Vec<MonitorInfo>) {
+        if new.is_empty() || new == self.monitors {
+            return;
+        }
+
+        let old = std::mem::replace(&mut self.monitors, new);
+        for profile in &mut self.profiles {
+            profile.monitor = cdo_platform::remap_index(&old, &self.monitors, profile.monitor);
+        }
+        self.monitor_selection =
+            cdo_platform::remap_index(&old, &self.monitors, self.monitor_selection);
+        eprintln!(
+            "monitors: configuration changed, {} display(s)",
+            self.monitors.len()
+        );
     }
 
     fn resolve_image_path(&self, profile: &Profile) -> Option<PathBuf> {
@@ -659,124 +477,7 @@ impl OverlayApp {
         self.previews.retain(&keep);
     }
 
-    fn refresh_monitors(&mut self) {
-        self.last_monitor_refresh = Instant::now();
-        let new = self.platform.list_monitors();
-        if new.is_empty() || new == self.monitors {
-            return;
-        }
-
-        let old = std::mem::replace(&mut self.monitors, new);
-        for profile in &mut self.profiles {
-            profile.monitor = cdo_platform::remap_index(&old, &self.monitors, profile.monitor);
-        }
-        self.monitor_selection =
-            cdo_platform::remap_index(&old, &self.monitors, self.monitor_selection);
-        eprintln!(
-            "monitors: configuration changed, {} display(s)",
-            self.monitors.len()
-        );
-    }
-
-    /// Open the native image picker on a worker thread so the file dialog and
-    /// its modal loop never block the settings window's event loop. The result
-    /// is polled in `logic()` and applied by profile ID (the profile may have
-    /// been removed or reordered while the dialog was open).
-    fn start_choose_image_for(&mut self, index: usize, ctx: &egui::Context) {
-        let Some(profile) = self.profiles.get(index) else {
-            return;
-        };
-        if self.image_dialog.is_some() {
-            return;
-        }
-        let profile_id = profile.id;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let wake = ctx.clone();
-        let platform = std::sync::Arc::clone(&self.platform);
-        let spawned = std::thread::Builder::new()
-            .name("cdo-image-dialog".to_owned())
-            .spawn(move || {
-                let path = platform.choose_image_file();
-                let _ = tx.send(path);
-                wake.request_repaint();
-            });
-        if let Err(error) = spawned {
-            eprintln!("image dialog: could not start the dialog thread: {error}");
-            return;
-        }
-        self.image_dialog = Some((profile_id, rx));
-    }
-
-    fn poll_image_dialog(&mut self) {
-        let Some((profile_id, rx)) = self.image_dialog.as_ref() else {
-            return;
-        };
-        let profile_id = *profile_id;
-        match rx.try_recv() {
-            Ok(path) => {
-                self.image_dialog = None;
-                if let Some(path) = path {
-                    self.apply_chosen_image(profile_id, path);
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.image_dialog = None;
-            }
-        }
-    }
-
-    fn start_browse_exe_for(&mut self, index: usize, ctx: &egui::Context) {
-        let Some(profile) = self.profiles.get(index) else {
-            return;
-        };
-        if self.exe_dialog.is_some() {
-            return;
-        }
-        let profile_id = profile.id;
-        let (tx, rx) = std::sync::mpsc::channel();
-        let wake = ctx.clone();
-        let platform = std::sync::Arc::clone(&self.platform);
-        let spawned = std::thread::Builder::new()
-            .name("cdo-exe-dialog".to_owned())
-            .spawn(move || {
-                let path = platform.choose_executable_file();
-                let _ = tx.send(path);
-                wake.request_repaint();
-            });
-        if let Err(error) = spawned {
-            eprintln!("exe dialog: could not start the dialog thread: {error}");
-            return;
-        }
-        self.exe_dialog = Some((profile_id, rx));
-    }
-
-    fn poll_exe_dialog(&mut self) {
-        let Some((profile_id, rx)) = self.exe_dialog.as_ref() else {
-            return;
-        };
-        let profile_id = *profile_id;
-        match rx.try_recv() {
-            Ok(path) => {
-                self.exe_dialog = None;
-                if let Some(path) = path {
-                    let process = path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .and_then(profile_switch::normalize_process_name);
-                    if let Some(process) = process {
-                        self.set_profile_process_by_id(profile_id, Some(process));
-                    }
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.exe_dialog = None;
-            }
-        }
-    }
-
-    fn apply_chosen_image(&mut self, profile_id: u64, path: PathBuf) {
+    pub fn apply_chosen_image(&mut self, profile_id: ProfileId, path: PathBuf) {
         let Some(index) = self
             .profiles
             .iter()
@@ -794,7 +495,6 @@ impl OverlayApp {
                 self.prune_previews();
                 // Re-render the overlay even when the same file was picked again.
                 self.overlay_reload_token = self.overlay_reload_token.wrapping_add(1);
-                self.overlay_applied = None;
             }
             Err(error) => {
                 let file_name = path
@@ -806,9 +506,9 @@ impl OverlayApp {
         }
     }
 
-    fn overlay_request(&self) -> OverlayRequest {
+    pub fn overlay_request(&self) -> OverlayRequest {
         let Some(profile) = self
-            .active_profile
+            .active_profile_index()
             .and_then(|index| self.profiles.get(index))
         else {
             return OverlayRequest {
@@ -837,101 +537,6 @@ impl OverlayApp {
         }
     }
 
-    /// Publish the active profile's overlay state when it changed. Decoding,
-    /// scaling and window updates all happen on background threads; the UI
-    /// thread only hands over a small request.
-    fn sync_overlay(&mut self) {
-        if self.overlay.is_none() {
-            return;
-        }
-        let request = self.overlay_request();
-        if self.overlay_applied.as_ref() == Some(&request) {
-            return;
-        }
-        if let Some(overlay) = self.overlay.as_ref() {
-            overlay.update(request.clone());
-        }
-        self.overlay_applied = Some(request);
-    }
-
-    fn process_tray_events(&mut self, ctx: &egui::Context) {
-        let Some(service) = self.tray_service.as_ref() else {
-            return;
-        };
-        let events = service.drain();
-        if events.is_empty() {
-            return;
-        }
-        for event in events {
-            match event {
-                TrayEvent::ToggleSettings => self.toggle_settings_window(ctx),
-                TrayEvent::ToggleOverlay => self.hide_overlay = !self.hide_overlay,
-                TrayEvent::NextProfile => {
-                    if let Some(index) =
-                        next_profile_index(self.active_profile, self.profiles.len())
-                    {
-                        self.set_active_profile(index);
-                    }
-                }
-                TrayEvent::Quit => self.quit_app(ctx),
-            }
-        }
-    }
-
-    fn process_instance_events(&mut self, ctx: &egui::Context) {
-        let Some(listener) = self.instance_listener.as_ref() else {
-            return;
-        };
-        let events = listener.drain();
-        if events.is_empty() {
-            return;
-        }
-        for event in events {
-            match event {
-                InstanceEvent::ShowSettings => self.show_settings_window(ctx),
-            }
-        }
-    }
-
-    /// Hide the settings window without exiting; the app keeps running in the
-    /// background and the toggle-settings hotkey (or taskbar icon) restores it.
-    fn hide_settings_window(&mut self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        self.settings_visible = false;
-        self.cancel_hotkey_capture();
-    }
-
-    fn show_settings_window(&mut self, ctx: &egui::Context) {
-        // Release the platform hide applied before the first frame, then show
-        // and focus the window (also covers the "visible but in the
-        // background" case, like the old implementation).
-        if let Some(handle) = self.window_handle {
-            self.platform.release_hidden_window(handle);
-        }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        ctx.request_repaint();
-        self.settings_visible = true;
-    }
-
-    /// Same semantics as the `toggle_settings_window` hotkey and old CDO:
-    /// hide only when already visible and focused, otherwise show/focus.
-    fn toggle_settings_window(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|input| input.viewport().focused == Some(true));
-        if self.settings_visible && focused {
-            self.hide_settings_window(ctx);
-        } else {
-            self.show_settings_window(ctx);
-        }
-    }
-
-    fn quit_app(&mut self, ctx: &egui::Context) {
-        self.quit_requested = true;
-        self.save_config();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        ctx.request_repaint();
-    }
-
     fn apply_theme(&self, ctx: &egui::Context) {
         let theme = if self.dark {
             egui::Theme::Dark
@@ -954,20 +559,13 @@ impl OverlayApp {
         ctx.set_theme(theme);
         ctx.set_visuals_of(theme, visuals);
         ctx.all_styles_mut(shared_style);
-        if let Some(tray) = self.tray_service.as_ref() {
-            tray.set_dark_theme(self.dark);
-        }
     }
 
     fn config_snapshot(&self) -> AppConfig {
-        let active_profile = self
-            .active_profile
-            .and_then(|index| self.profiles.get(index))
-            .map(|profile| profile.id);
+        let active_profile = self.active_profile;
         let fallback_profile = if self.fallback_mode == FallbackMode::ShowProfile {
             self.fallback_profile
-                .and_then(|index| self.profiles.get(index))
-                .map(|profile| profile.id)
+                .filter(|id| self.profiles.iter().any(|profile| profile.id == *id))
         } else {
             None
         };
@@ -988,10 +586,9 @@ impl OverlayApp {
                         name: profile.name.clone(),
                         image: profile.image.clone(),
                         process: profile.process.clone(),
-                        monitor: self
-                            .monitors
-                            .get(profile.monitor)
-                            .map(|monitor| config::short_monitor_id(&monitor.id)),
+                        monitor: self.monitors.get(profile.monitor).map(|monitor| {
+                            MonitorId::new(config::short_monitor_id(monitor.id.as_str()))
+                        }),
                         offset_x: profile.offset_x,
                         offset_y: profile.offset_y,
                         scale: profile.scale,
@@ -1034,7 +631,7 @@ impl OverlayApp {
         }
     }
 
-    fn save_config(&mut self) {
+    pub fn save_config(&mut self) {
         if self.config_saved {
             return;
         }
@@ -1050,9 +647,7 @@ impl OverlayApp {
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
-        let has_selection = self
-            .selected_profile
-            .is_some_and(|index| index < self.profiles.len());
+        let has_selection = self.selected_profile_index().is_some();
         if !has_selection {
             self.selected_profile = None;
             if self.tab == Tab::ProfileSettings {
@@ -1099,94 +694,16 @@ impl OverlayApp {
     }
 }
 
-impl Drop for OverlayApp {
+impl Drop for SettingsUi {
     fn drop(&mut self) {
         self.save_config();
     }
 }
 
-impl eframe::App for OverlayApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Track the outer top-left in logical points; it is saved on exit and
-        // passed back to ViewportBuilder::with_position on the next launch.
-        // Minimized windows report no rect, so the last known position stays.
-        if let Some(rect) = ctx.input(|input| input.viewport().outer_rect) {
-            self.window_position = Some((rect.min.x.round() as i32, rect.min.y.round() as i32));
-        }
-
-        self.poll_image_dialog();
-        self.poll_exe_dialog();
-        self.poll_process_dialog(ctx);
-        self.poll_process_picker_window_events(ctx);
-        self.previews.poll();
-        if !self.previews_enabled {
-            self.previews.clear();
-        }
-
-        // The title-bar close button and Alt+F4 hide the window instead of
-        // exiting: the app exits only through Quit (hotkey or tray).
-        if ctx.input(|input| input.viewport().close_requested()) {
-            // If neither global hotkeys nor a tray icon are available
-            // (non-Windows stub or startup failure), closing must still exit
-            // or there would be no way to restore or quit the app.
-            let can_restore = self.hotkey_service.is_some() || self.tray_service.is_some();
-            if self.quit_requested || !can_restore {
-                self.save_config();
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.hide_settings_window(ctx);
-            }
-        }
-
-        // Tray/instance events are handled in `logic()` because it also runs
-        // while the settings window is hidden (eframe's logic-only pass).
-        self.process_instance_events(ctx);
-        self.process_tray_events(ctx);
-        self.process_hotkey_events(ctx);
-        self.process_process_events(ctx);
-        self.process_hotkey_field_right_clicks(ctx);
-        self.process_hotkey_capture(ctx);
-
-        let monitor_event = self
-            .monitor_watcher
-            .as_ref()
-            .is_some_and(|watcher| watcher.changed());
-        let fallback_due = self.monitor_watcher.is_none()
-            && self.last_monitor_refresh.elapsed() >= MONITOR_REFRESH_INTERVAL;
-        #[cfg(debug_assertions)]
-        if monitor_event {
-            eprintln!("monitors: display-change event received");
-        }
-        if monitor_event || fallback_due {
-            self.refresh_monitors();
-        }
-
-        if let Some(tray) = self.tray_service.as_ref() {
-            tray.set_hide_overlay(self.hide_overlay);
-            tray.set_dark_theme(self.dark);
-        }
-        self.sync_hotkeys();
-        self.sync_overlay();
-
-        let refresh_hz = ctx.input(|input| input.viewport().monitor_refresh_rate);
-        #[cfg(debug_assertions)]
-        let old_hz = self.frame_cap.hz();
-        self.frame_cap.set_refresh(refresh_hz);
-        #[cfg(debug_assertions)]
-        if old_hz != self.frame_cap.hz() {
-            eprintln!(
-                "frame cap: {old_hz} -> {} Hz (monitor {refresh_hz:?})",
-                self.frame_cap.hz()
-            );
-        }
-        self.frame_cap.wait();
-    }
-
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_config();
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl SettingsUi {
+    /// Draw the settings window content. Returns after issuing any UI requests
+    /// (dialogs, process refresh, reveal) through the request accessors.
+    pub fn show(&mut self, ui: &mut egui::Ui) {
         let fill = ui.visuals().panel_fill;
         ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
 
@@ -1221,10 +738,94 @@ impl eframe::App for OverlayApp {
                     Tab::Hotkeys => self.hotkeys_tab(ui),
                     Tab::General => self.general_tab(ui),
                 }
-                // UI edits (checkbox, Reset, capture click, profile changes)
-                // reach the OS listener in the same frame.
-                self.sync_hotkeys();
             });
         self.process_picker_modal(ui.ctx());
+    }
+
+    /// Poll background preview decodes; called once per frame by the app loop.
+    pub fn poll_previews(&mut self) {
+        self.previews.poll();
+        if !self.previews_enabled {
+            self.previews.clear();
+        }
+    }
+
+    /// One-time process/fallback resolution at startup (before the first
+    /// overlay request) and on every foreground change.
+    pub fn set_window_position(&mut self, position: (i32, i32)) {
+        self.window_position = Some(position);
+    }
+
+    pub fn apply_theme_from_orchestrator(&self, ctx: &egui::Context) {
+        self.apply_theme(ctx);
+    }
+
+    pub fn process_picker_profile(&self) -> Option<ProfileId> {
+        self.process_picker.as_ref().map(|picker| picker.profile_id)
+    }
+
+    pub fn process_picker_open(&self) -> bool {
+        self.process_picker.is_some()
+    }
+
+    pub fn hotkey_capture_active(&self) -> bool {
+        self.hotkey_capture.is_some()
+    }
+
+    pub fn set_hotkey_registration_errors(&mut self, errors: Vec<cdo_platform::RegistrationError>) {
+        self.hotkey_registration_errors = errors
+            .into_iter()
+            .map(|error| (error.id, error.message))
+            .collect();
+    }
+
+    pub fn clear_hotkey_registration_errors(&mut self) {
+        self.hotkey_registration_errors.clear();
+    }
+
+    pub fn hide_overlay_visible(&self) -> bool {
+        self.hide_overlay
+    }
+
+    pub fn theme_dark(&self) -> bool {
+        self.dark
+    }
+
+    pub fn toggle_overlay_visibility(&mut self) {
+        self.hide_overlay = !self.hide_overlay;
+    }
+
+    pub fn next_profile(&mut self) {
+        if let Some(index) = next_profile_index(self.active_profile_index(), self.profiles.len()) {
+            self.set_active_profile(index);
+        }
+    }
+
+    /// Activate the profile at `index` and reveal the overlay (profile hotkey).
+    pub fn activate_profile_and_show(&mut self, index: usize) {
+        if index < self.profiles.len() {
+            self.set_active_profile(index);
+            self.hide_overlay = false;
+        }
+    }
+
+    pub fn take_process_refresh_request(&mut self) -> bool {
+        std::mem::take(&mut self.process_refresh_requested)
+    }
+
+    pub fn take_pending_image_dialog(&mut self) -> Option<ProfileId> {
+        self.pending_image_dialog.take()
+    }
+
+    pub fn take_pending_exe_dialog(&mut self) -> Option<ProfileId> {
+        self.pending_exe_dialog.take()
+    }
+
+    pub fn take_pending_process_dialog(&mut self) -> Option<ProfileId> {
+        self.pending_process_dialog.take()
+    }
+
+    pub fn take_pending_reveal_path(&mut self) -> Option<PathBuf> {
+        self.pending_reveal_path.take()
     }
 }

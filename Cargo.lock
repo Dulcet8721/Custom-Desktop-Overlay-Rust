@@ -589,16 +589,17 @@ dependencies = [
  "cdo-platform",
  "cdo-ui",
  "eframe",
+ "raw-window-handle",
 ]
 
 [[package]]
 name = "cdo-bench"
 version = "0.1.0"
 dependencies = [
+ "cdo-app",
  "cdo-core",
  "cdo-platform",
  "cdo-platform-windows",
- "cdo-ui",
  "eframe",
  "windows",
  "windows-sys 0.61.2",
@@ -642,7 +643,6 @@ dependencies = [
  "cdo-core",
  "cdo-platform",
  "eframe",
- "raw-window-handle",
 ]
 
 [[package]]

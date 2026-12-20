@@ -9,9 +9,9 @@ name = "cdo-bench"
 path = "src/main.rs"
 
 [dependencies]
+cdo-app.workspace = true
 cdo-core.workspace = true
 cdo-platform.workspace = true
-cdo-ui.workspace = true
 eframe.workspace = true
 
 [target.'cfg(windows)'.dependencies]

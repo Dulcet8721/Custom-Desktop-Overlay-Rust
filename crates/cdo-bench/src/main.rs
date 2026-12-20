@@ -13,9 +13,9 @@ mod bench {
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
+    use cdo_app::App;
     use cdo_core::frame_cap::FrameCap;
     use cdo_platform::PlatformHandle;
-    use cdo_ui::OverlayApp;
     use eframe::egui;
     use eframe::wgpu;
 
@@ -94,7 +94,7 @@ mod bench {
     }
 
     struct BenchApp {
-        inner: OverlayApp,
+        inner: App,
         mode: Mode,
         measure_start: Instant,
         measure_end: Instant,
@@ -115,7 +115,7 @@ mod bench {
                 Mode::Idle => FrameCap::new(None),
                 Mode::Stress => FrameCap::new(Some(60)),
             };
-            let inner = OverlayApp::new(cc, config.backend.label().to_owned(), frame_cap, platform);
+            let inner = App::new(cc, config.backend.label().to_owned(), frame_cap, platform);
 
             Self {
                 inner,

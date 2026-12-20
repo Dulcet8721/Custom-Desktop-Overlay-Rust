@@ -41,8 +41,9 @@ workspace разделён на `cdo-core` / `cdo-platform` / `cdo-platform-wind
 `cdo-platform-windows`, остальные крейты используют безопасные трейты и
 `#![forbid(unsafe_code)]` (ADR 0005). Это примерно **85 %** итогового
 пользовательского функционала; в фазе 0 ещё остаются вынос оркестрации из
-`OverlayApp` и распил `ui.rs` (модули представлений уже выделены), стабильные ID, логирование/panic hook, CI и
-unsafe-линты.
+`OverlayApp` (модули представлений уже выделены), `thiserror`/`tracing`,
+`cargo deny`/audit в CI и unsafe-линты; стабильные ID, модули `ui`, panic hook
+и CI-каркас уже сделаны.
 
 Осталось перенести/сделать (оценка — доля оставшейся работы):
 
@@ -63,9 +64,9 @@ unsafe-линты.
    платформенного крейта — сделано (ADR 0005). Осталось: вынести
    оркестрацию/сервисы из `OverlayApp` в `cdo-app` (модули представлений
    `ui/{profiles,profile_settings,hotkeys_tab,general,process,widgets,util}`
-   уже выделены), стабильные `ProfileId`/`MonitorId`, panic hook и
-   логирование, Linux-check в CI, включение unsafe-линтов. Поведение UI не
-   меняется.
+   уже выделены; стабильные `ProfileId`/`MonitorId`, panic hook и
+   Linux-check в CI уже сделаны), `thiserror`/`tracing`, `cargo deny`/audit
+   и включение unsafe-линтов. Поведение UI не меняется.
 2. **GIF** — базово готово (см. фазу 5); доводка памяти — вместе с hardening.
 3. **Hardening и паритет** (фаза 7): soak-тесты, сон/пробуждение, hotplug,
    per-user/portable-конфиг, бенчмарки оверлея/GIF, финальные бюджеты,
@@ -93,10 +94,10 @@ unsafe-линты.
   смешивает декодирование и egui-кэш (`media.rs` и `preview_cache.rs`).
   Сделано: `ui.rs` разбит на `ui/mod.rs` и тематические модули
   (`profiles`, `profile_settings`, `hotkeys_tab`, `general`, `process`,
-  `widgets`, `util`, `tests`). Осталось: вынести оркестрацию/сервисы из
-  `OverlayApp` в `cdo-app`; долгоживущее
-  состояние хранит индексы `usize` вместо стабильных `ProfileId` (индексы
-  ремапятся вручную при move/remove).
+  `widgets`, `util`, `tests`); введены `ProfileId`/`MonitorId`, активный,
+  выбранный и fallback профили UI хранятся по ID, перестановка больше не
+  ремапит индексы. Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
+  `cdo-app`.
 
 ## Фаза 0. Инженерный фундамент
 
@@ -105,11 +106,11 @@ unsafe-линты.
 `cdo-bench`; безопасные трейты/DTO и `FakePlatform`; перенос всех Win32/COM-
 модулей и `unsafe` в `cdo-platform-windows`; `#![forbid(unsafe_code)]` в
 остальных крейтах; target-зависимость платформенного крейта в тонком `cdo`
-(ADR 0005). Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
-`cdo-app` (модули представлений уже выделены), стабильные
-`ProfileId`/`MonitorId`, `thiserror`/`tracing` + panic hook, CI/Linux-check,
-`cargo deny`/audit и
-включение clippy-линтов по `unsafe`-блокам.
+(ADR 0005); `ui` разбит на тематические модули; стабильные
+`ProfileId`/`MonitorId`; panic hook с `crash.log`; каркас CI (Windows +
+Linux-check). Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
+`cdo-app`, `thiserror`/`tracing`, `cargo deny`/audit и включение
+clippy-линтов по `unsafe`-блокам.
 
 **Результат:** workspace и правила, при которых дальнейший код нельзя случайно
 сделать непереносимым или небезопасным. Поведение UI не меняется.

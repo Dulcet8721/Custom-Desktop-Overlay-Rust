@@ -1,10 +1,12 @@
 //! Monitor descriptions and the monitor-change watcher trait.
 
+use cdo_core::ids::MonitorId;
+
 /// One detected display, in the platform's stable short-id form.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorInfo {
     /// Stable short device id, for example `DISPLAY1`.
-    pub id: String,
+    pub id: MonitorId,
     /// Human-readable monitor name (often the EDID name).
     pub name: String,
     /// Width in physical pixels.
@@ -58,7 +60,7 @@ mod tests {
 
     fn monitor(id: &str) -> MonitorInfo {
         MonitorInfo {
-            id: id.to_owned(),
+            id: MonitorId::new(id),
             name: id.to_owned(),
             width: 1920,
             height: 1080,

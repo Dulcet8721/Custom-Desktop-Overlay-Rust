@@ -4,7 +4,7 @@ use eframe::egui;
 use egui::{Align, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use cdo_core::hotkeys;
-use cdo_platform::{HotkeyBinding, HotkeyEvent};
+use cdo_platform::HotkeyBinding;
 
 use super::util::*;
 use super::widgets::*;
@@ -411,7 +411,7 @@ pub(super) fn hotkey_row(
     response
 }
 
-impl OverlayApp {
+impl SettingsUi {
     pub(super) fn hotkey_mut(&mut self, slot: HotkeySlot) -> Option<&mut Hotkey> {
         match slot {
             HotkeySlot::Global(index) => self.global_hotkeys.get_mut(index),
@@ -502,7 +502,7 @@ impl OverlayApp {
 
     /// Bindings that should currently be registered with the OS: enabled,
     /// valid and conflict-free rows, mapped to their action IDs.
-    pub(super) fn desired_hotkey_bindings(&self) -> Vec<HotkeyBinding> {
+    pub fn desired_hotkey_bindings(&self) -> Vec<HotkeyBinding> {
         let resolved = self.resolved_hotkeys();
         let global_count = self.global_hotkeys.len();
         let mut bindings = Vec::new();
@@ -538,90 +538,11 @@ impl OverlayApp {
         bindings
     }
 
-    /// Keep OS registrations in sync with the UI. While a shortcut is being
-    /// captured all global hotkeys are unregistered so the combination being
-    /// recorded cannot trigger an action (for example Alt+S hiding the window).
-    pub(super) fn sync_hotkeys(&mut self) {
-        let bindings = if self.hotkey_capture.is_some() {
-            Vec::new()
-        } else {
-            self.desired_hotkey_bindings()
-        };
-        if bindings == self.hotkey_bindings_applied {
-            return;
-        }
-        let Some(service) = self.hotkey_service.as_ref() else {
-            return;
-        };
-        service.set_bindings(bindings.clone());
-        self.hotkey_bindings_applied = bindings;
-        self.hotkey_registration_errors.clear();
-    }
-
-    pub(super) fn process_hotkey_events(&mut self, ctx: &egui::Context) {
-        let Some(service) = self.hotkey_service.as_ref() else {
-            return;
-        };
-        let events = service.drain();
-        if events.is_empty() {
-            return;
-        }
-        let capturing = self.hotkey_capture.is_some();
-        for event in events {
-            match event {
-                HotkeyEvent::Report(errors) => {
-                    self.hotkey_registration_errors = errors
-                        .into_iter()
-                        .map(|error| (error.id, error.message))
-                        .collect();
-                }
-                HotkeyEvent::Pressed(id) => {
-                    // While capturing, a press can only be a stale event from
-                    // before the bindings were suspended.
-                    if !capturing {
-                        self.apply_hotkey_action(id, ctx);
-                    }
-                }
-                HotkeyEvent::TaskbarClick => {
-                    // Clicking our taskbar button while the settings window is
-                    // active hides the window (same as the toggle hotkey).
-                    if self.settings_visible {
-                        self.hide_settings_window(ctx);
-                    }
-                }
-            }
-        }
-    }
-
-    pub(super) fn apply_hotkey_action(&mut self, action_id: i32, ctx: &egui::Context) {
-        match action_id {
-            HOTKEY_ACTION_TOGGLE_OVERLAY => {
-                self.hide_overlay = !self.hide_overlay;
-            }
-            HOTKEY_ACTION_TOGGLE_SETTINGS => self.toggle_settings_window(ctx),
-            HOTKEY_ACTION_NEXT_PROFILE => {
-                if let Some(index) = next_profile_index(self.active_profile, self.profiles.len()) {
-                    self.set_active_profile(index);
-                }
-            }
-            HOTKEY_ACTION_QUIT => self.quit_app(ctx),
-            other if other >= PROFILE_HOTKEY_ACTION_BASE => {
-                let index = (other - PROFILE_HOTKEY_ACTION_BASE) as usize;
-                if index < self.profiles.len() {
-                    // "Show <profile>": activate it and reveal the overlay.
-                    self.set_active_profile(index);
-                    self.hide_overlay = false;
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Right-click on a key field clears its shortcut (even while disabled or
     /// capturing) and ends capture. Uses the rects recorded by the last
     /// Hotkeys-tab frame, so it also works for non-clickable disabled fields.
-    pub(super) fn process_hotkey_field_right_clicks(&mut self, ctx: &egui::Context) {
-        if !self.settings_visible || self.hotkey_field_rects.is_empty() {
+    pub fn process_hotkey_field_right_clicks(&mut self, ctx: &egui::Context) {
+        if self.hotkey_field_rects.is_empty() {
             return;
         }
         let target = ctx.input(|input| {
@@ -652,14 +573,10 @@ impl OverlayApp {
         }
     }
 
-    pub(super) fn process_hotkey_capture(&mut self, ctx: &egui::Context) {
+    pub fn process_hotkey_capture(&mut self, ctx: &egui::Context) {
         let Some(slot) = self.hotkey_capture else {
             return;
         };
-        if !self.settings_visible {
-            self.cancel_hotkey_capture();
-            return;
-        }
         let focused = ctx.input(|input| input.viewport().focused != Some(false));
         if !focused {
             self.cancel_hotkey_capture();
@@ -689,7 +606,7 @@ impl OverlayApp {
         }
     }
 
-    pub(super) fn cancel_hotkey_capture(&mut self) {
+    pub fn cancel_hotkey_capture(&mut self) {
         self.hotkey_capture = None;
         self.hotkey_capture_error = None;
         self.hotkey_capture_rect = None;
@@ -767,7 +684,6 @@ impl OverlayApp {
         let mut enable_blocked: Option<HotkeySlot> = None;
         let mut capture_rect: Option<Rect> = None;
         let mut field_rects: Vec<(HotkeySlot, Rect)> = Vec::new();
-        let mut changed = false;
 
         let bounds = ui.available_rect_before_wrap();
         let viewport_height = (bounds.height() - 2.0 * HOTKEY_LIST_PADDING).max(HOTKEY_ROW_HEIGHT);
@@ -825,7 +741,6 @@ impl OverlayApp {
                             if row.enable_blocked {
                                 enable_blocked = Some(slot);
                             }
-                            changed |= row.changed;
                         }
                     });
 
@@ -884,7 +799,6 @@ impl OverlayApp {
                                 if row.enable_blocked {
                                     enable_blocked = Some(slot);
                                 }
-                                changed |= row.changed;
                             }
                         }
                     });
@@ -939,7 +853,6 @@ impl OverlayApp {
                 }
                 self.set_hotkey_key(slot, default_key);
                 self.hotkey_reset_error = None;
-                changed = true;
                 repaint = true;
             }
         }
@@ -950,7 +863,6 @@ impl OverlayApp {
                 self.hotkey_capture_error = None;
                 self.hotkey_capture_rect = key_rect;
                 self.hotkey_reset_error = None;
-                changed = true;
                 repaint = true;
             }
         } else if self.hotkey_capture.is_some() {
@@ -961,12 +873,6 @@ impl OverlayApp {
             self.hotkey_capture_rect = None;
         }
 
-        if changed {
-            // React in the same frame: a changed row must be re-registered (or
-            // suspended immediately when capture starts) without waiting for
-            // another event to trigger `logic()`.
-            self.sync_hotkeys();
-        }
         if repaint {
             // The row was drawn before the click/key change was handled;
             // repaint so the new key, "Press keys…" state or error appears now.
