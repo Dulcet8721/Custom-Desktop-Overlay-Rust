@@ -635,6 +635,7 @@ impl App {
     fn hide_settings_window(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.settings_visible = false;
+        self.close_process_picker(ctx);
         self.ui.cancel_hotkey_capture();
         self.ui.pause_previews();
     }

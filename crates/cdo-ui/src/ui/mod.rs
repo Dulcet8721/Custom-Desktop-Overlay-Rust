@@ -278,6 +278,15 @@ impl SettingsUi {
         cc.egui_ctx.all_styles_mut(shared_style);
 
         let previews = PreviewCache::new(cc.egui_ctx.clone());
+        // Reserve every valid explicit ID first so a generated replacement for
+        // a missing/invalid/duplicate ID can never steal a later profile's ID.
+        let reserved_ids: HashSet<ProfileId> = config
+            .profiles
+            .profiles
+            .iter()
+            .map(|profile| profile.id)
+            .filter(|id| profile_id_valid(*id))
+            .collect();
         let mut used_ids = HashSet::new();
         let mut max_id = ProfileId::new(0);
         let mut profiles = Vec::with_capacity(config.profiles.profiles.len());
@@ -285,16 +294,14 @@ impl SettingsUi {
         for (index, profile) in config.profiles.profiles.iter().enumerate() {
             let mut id = profile.id;
             // IDs are 1-based and must fit a TOML integer; zero, oversized
-            // and duplicate IDs are replaced by a free ID.
-            if !profile_id_valid(id) || used_ids.contains(&id) {
-                let start = if max_id.get() >= ProfileId::MAX_VALUE {
-                    ProfileId::new(1)
-                } else {
-                    max_id.next()
-                };
-                id = next_free_profile_id(start, |candidate| used_ids.contains(&candidate));
+            // and duplicate IDs are replaced by an ID free both in the
+            // already assigned rows and in the reserved explicit IDs.
+            if !profile_id_valid(id) || !used_ids.insert(id) {
+                id = next_free_profile_id(ProfileId::new(1), |candidate| {
+                    reserved_ids.contains(&candidate) || used_ids.contains(&candidate)
+                });
+                used_ids.insert(id);
             }
-            used_ids.insert(id);
             max_id = max_id.max(id);
 
             let name = sanitize_profile_name(&profile.name, index);
@@ -574,8 +581,12 @@ impl SettingsUi {
             profile.reload_token = profile.reload_token.wrapping_add(1);
         }
         self.image_notice = None;
-        self.previews.reload(path);
-        self.prune_previews();
+        if self.previews_enabled {
+            self.previews.reload(path);
+            self.prune_previews();
+        } else {
+            self.previews.clear();
+        }
     }
 
     /// Record a rejected image choice for `profile_id` without changing it.
@@ -910,8 +921,9 @@ impl SettingsUi {
 
     /// Poll background preview decodes; called once per frame by the app loop.
     pub fn poll_previews(&mut self) {
-        self.previews.poll();
-        if !self.previews_enabled {
+        if self.previews_enabled {
+            self.previews.poll();
+        } else {
             self.previews.clear();
         }
     }

@@ -511,13 +511,7 @@ impl SettingsUi {
         let profile_id = profile.id;
         self.profiles[index] = profile;
         if process_changed {
-            if self
-                .process_binding_error
-                .as_ref()
-                .is_some_and(|(id, _)| *id == profile_id)
-            {
-                self.process_binding_error = None;
-            }
+            self.process_binding_error = None;
             self.process_refresh_requested = true;
         }
         if choose_process_clicked {

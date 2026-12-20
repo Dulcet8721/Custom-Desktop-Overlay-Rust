@@ -219,13 +219,7 @@ impl SettingsUi {
             self.process_binding_error = Some((profile_id, format!("Already bound to {owner}")));
             return;
         }
-        if self
-            .process_binding_error
-            .as_ref()
-            .is_some_and(|(id, _)| *id == profile_id)
-        {
-            self.process_binding_error = None;
-        }
+        self.process_binding_error = None;
         if self.profiles[index].process == process {
             return;
         }

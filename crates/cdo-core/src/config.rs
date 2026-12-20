@@ -204,7 +204,7 @@ impl Default for RendererConfig {
 impl Default for ProfileConfig {
     fn default() -> Self {
         Self {
-            id: ProfileId::new(1),
+            id: ProfileId::default(),
             name: "Profile".to_owned(),
             image: None,
             process: None,
@@ -281,6 +281,11 @@ pub fn load(path: &Path) -> LoadOutcome {
 
     if path.exists() {
         match fs::read_to_string(path) {
+            Ok(text) if !has_toml_content(&text) => {
+                move_corrupt(path);
+                let warning = format!("configuration {} is empty; trying backup", path.display());
+                return load_backup(&backup, Some(warning));
+            }
             Ok(text) => match toml::from_str::<AppConfig>(&text) {
                 Ok(config) => {
                     return LoadOutcome {
@@ -324,8 +329,16 @@ pub fn load(path: &Path) -> LoadOutcome {
     }
 }
 
+fn has_toml_content(text: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.is_empty() && !trimmed.starts_with('#')
+    })
+}
+
 fn load_backup(path: &Path, warning: Option<String>) -> LoadOutcome {
     if let Ok(text) = fs::read_to_string(path)
+        && has_toml_content(&text)
         && let Ok(config) = toml::from_str::<AppConfig>(&text)
     {
         return LoadOutcome { config, warning };

@@ -735,6 +735,7 @@ impl SettingsUi {
             .show(ui, |ui| {
                 scroll_sides(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
+                    let viewport_rect = ui.clip_rect();
                     let header_height = hotkey_section_header_height();
                     hotkey_section(ui, "Global", header_height, |ui| {
                         for (index, hotkey) in self.global_hotkeys.iter_mut().enumerate() {
@@ -743,7 +744,9 @@ impl SettingsUi {
                             let enable_conflict =
                                 enable_conflicts.get(index).and_then(|c| c.as_deref());
                             let row = hotkey_row(ui, hotkey, capturing, enable_conflict);
-                            if let Some(rect) = row.key_rect {
+                            if let Some(rect) = row.key_rect
+                                && viewport_rect.intersects(rect)
+                            {
                                 field_rects.push((slot, rect));
                             }
                             if capturing {
@@ -776,7 +779,9 @@ impl SettingsUi {
                                     .get(self.global_hotkeys.len() + index)
                                     .and_then(|c| c.as_deref());
                                 let row = hotkey_row(ui, hotkey, capturing, enable_conflict);
-                                if let Some(rect) = row.key_rect {
+                                if let Some(rect) = row.key_rect
+                                    && viewport_rect.intersects(rect)
+                                {
                                     field_rects.push((slot, rect));
                                 }
                                 if capturing {

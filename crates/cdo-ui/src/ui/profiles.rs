@@ -622,7 +622,18 @@ impl SettingsUi {
             if response.has_focus()
                 && data.selected
                 && ui.input(|input| {
-                    input.key_pressed(egui::Key::Delete) && input.modifiers == egui::Modifiers::NONE
+                    input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Delete,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if *modifiers == egui::Modifiers::NONE
+                        )
+                    })
                 })
                 && !egui::Popup::is_any_open(ui.ctx())
                 && !egui::DragAndDrop::has_any_payload(ui.ctx())

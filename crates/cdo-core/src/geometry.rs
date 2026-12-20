@@ -39,15 +39,15 @@ pub fn overlay_origin_for_size(
     offset_x: i32,
     offset_y: i32,
 ) -> (i32, i32) {
+    let origin_x = i64::from(monitor.x)
+        + (i64::from(monitor.width) - i64::from(width)) / 2
+        + i64::from(offset_x);
+    let origin_y = i64::from(monitor.y)
+        + (i64::from(monitor.height) - i64::from(height)) / 2
+        + i64::from(offset_y);
     (
-        monitor
-            .x
-            .saturating_add((monitor.width.saturating_sub(width)) / 2)
-            .saturating_add(offset_x),
-        monitor
-            .y
-            .saturating_add((monitor.height.saturating_sub(height)) / 2)
-            .saturating_add(offset_y),
+        origin_x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        origin_y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
     )
 }
 
