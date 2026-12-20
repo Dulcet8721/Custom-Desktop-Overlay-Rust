@@ -744,16 +744,18 @@ impl SettingsUi {
                             let enable_conflict =
                                 enable_conflicts.get(index).and_then(|c| c.as_deref());
                             let row = hotkey_row(ui, hotkey, capturing, enable_conflict);
-                            if let Some(rect) = row.key_rect
-                                && viewport_rect.intersects(rect)
-                            {
+                            let visible_key_rect = row
+                                .key_rect
+                                .map(|rect| rect.intersect(viewport_rect))
+                                .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0);
+                            if let Some(rect) = visible_key_rect {
                                 field_rects.push((slot, rect));
                             }
                             if capturing {
-                                capture_rect = row.key_rect;
+                                capture_rect = visible_key_rect;
                             }
                             if row.capture_clicked && !capturing {
-                                capture_request = Some((slot, row.key_rect));
+                                capture_request = Some((slot, visible_key_rect));
                             }
                             if row.reset_clicked {
                                 reset_request = Some(slot);
@@ -779,16 +781,18 @@ impl SettingsUi {
                                     .get(self.global_hotkeys.len() + index)
                                     .and_then(|c| c.as_deref());
                                 let row = hotkey_row(ui, hotkey, capturing, enable_conflict);
-                                if let Some(rect) = row.key_rect
-                                    && viewport_rect.intersects(rect)
-                                {
+                                let visible_key_rect = row
+                                    .key_rect
+                                    .map(|rect| rect.intersect(viewport_rect))
+                                    .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0);
+                                if let Some(rect) = visible_key_rect {
                                     field_rects.push((slot, rect));
                                 }
                                 if capturing {
-                                    capture_rect = row.key_rect;
+                                    capture_rect = visible_key_rect;
                                 }
                                 if row.capture_clicked && !capturing {
-                                    capture_request = Some((slot, row.key_rect));
+                                    capture_request = Some((slot, visible_key_rect));
                                 }
                                 if row.reset_clicked {
                                     reset_request = Some(slot);
