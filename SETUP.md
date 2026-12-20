@@ -104,12 +104,12 @@ workload `VCTools` с `--includeRecommended`, цифры вырастают пр
 rustc -vV
 cargo --version
 rustup show
-cargo run
-cargo clippy -- -D warnings
+cargo run -p cdo --bin custom-desktop-overlay
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --check
 ```
 
-`cargo run` в этой папке должен напечатать строку про успешную среду.
+`cargo run -p cdo --bin custom-desktop-overlay` в этой папке должен запустить окно настроек.
 
 Дополнительно стоит проверить:
 
@@ -200,7 +200,7 @@ C++-версии (`-static`), но системные DLL (`kernel32`, `user32`,
 
 1. Установить Rustup и Build Tools.
 2. Проверить `rustc`, `cargo`, `cl`, Windows SDK.
-3. Запустить `cargo run` в этой папке.
+3. Запустить `cargo run -p cdo --bin custom-desktop-overlay` в этой папке.
 4. Собрать прототип окна `eframe`.
 5. Собрать прототип D3D11 + DComp с прозрачным PNG.
 6. Только после этого начинать каркас приложения.

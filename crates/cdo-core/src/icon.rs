@@ -1,10 +1,8 @@
 //! Shared application logo embedded from the original C++ project
 //! (`assets/logo.ico`): used by the tray icon and the window/taskbar icon.
 
-use eframe::egui::IconData;
-
 /// The original application icon, embedded so the executable stays portable.
-const LOGO_ICO: &[u8] = include_bytes!("../assets/logo.ico");
+const LOGO_ICO: &[u8] = include_bytes!("../../../assets/logo.ico");
 
 /// Pick the best 32bpp image entry from an `.ico` container for the desired
 /// size. Ties prefer the larger image (e.g. 24px → 32px over 16px).
@@ -59,13 +57,24 @@ pub fn logo_icon_entry(desired: u32) -> Option<&'static [u8]> {
     best.map(|(_, data)| data)
 }
 
+/// Raw RGBA image decoded from the embedded `.ico`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconImage {
+    /// RGBA pixels, row-major, top-down.
+    pub rgba: Vec<u8>,
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+}
+
 /// Decode the `.ico` entry closest to `desired` into RGBA pixels for the
 /// settings window icon (title bar, taskbar button and Alt+Tab).
-pub fn logo_icon_data(desired: u32) -> Option<IconData> {
+pub fn logo_icon_image(desired: u32) -> Option<IconImage> {
     decode_ico_entry(logo_icon_entry(desired)?)
 }
 
-fn decode_ico_entry(entry: &[u8]) -> Option<IconData> {
+fn decode_ico_entry(entry: &[u8]) -> Option<IconImage> {
     if entry.len() < 40 {
         return None;
     }
@@ -131,7 +140,7 @@ fn decode_ico_entry(entry: &[u8]) -> Option<IconData> {
         }
     }
 
-    Some(IconData {
+    Some(IconImage {
         rgba,
         width: width as u32,
         height: height as u32,
@@ -155,7 +164,7 @@ mod tests {
 
     #[test]
     fn logo_decodes_to_rgba_for_window_icon() {
-        let icon = logo_icon_data(64).expect("64px icon decodes");
+        let icon = logo_icon_image(64).expect("64px icon decodes");
         assert_eq!((icon.width, icon.height), (64, 64));
         assert_eq!(icon.rgba.len(), 64 * 64 * 4);
         assert!(

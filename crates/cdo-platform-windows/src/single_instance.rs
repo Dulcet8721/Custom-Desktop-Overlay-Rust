@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 //! Single-instance guard and activation bridge.
 //!
 //! The first instance owns a named mutex and a hidden listener window on a
@@ -6,10 +7,7 @@
 //! [`InstanceEvent::ShowSettings`] and restores its settings window. On other
 //! platforms `start` is a no-op that always returns a primary guard.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InstanceEvent {
-    ShowSettings,
-}
+pub use cdo_platform::InstanceEvent;
 
 pub enum InstanceStart {
     Primary {
@@ -65,6 +63,30 @@ pub fn start() -> InstanceStart {
             guard: InstanceGuard {},
             listener: None,
         }
+    }
+}
+
+/// Platform-trait entry point that erases the concrete mutex/listener handles.
+pub fn start_for_platform() -> cdo_platform::InstanceStart {
+    match start() {
+        InstanceStart::Existing => cdo_platform::InstanceStart::Existing,
+        InstanceStart::Primary { guard, listener } => cdo_platform::InstanceStart::Primary {
+            guard: Box::new(guard),
+            listener: listener
+                .map(|listener| Box::new(listener) as Box<dyn cdo_platform::InstanceListener>),
+        },
+    }
+}
+
+impl cdo_platform::InstanceGuard for InstanceGuard {}
+
+impl cdo_platform::InstanceListener for InstanceListener {
+    fn set_wake(&self, wake: cdo_platform::Wake) {
+        InstanceListener::set_wake(self, wake);
+    }
+
+    fn drain(&self) -> Vec<InstanceEvent> {
+        InstanceListener::drain(self)
     }
 }
 

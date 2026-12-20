@@ -17,7 +17,7 @@
 Фазы можно выпускать отдельными сборками; незавершённая сложная фаза не должна
 блокировать простые.
 
-## Текущее состояние и оценка остатка (19.12.2026)
+## Текущее состояние и оценка остатка (20.12.2026)
 
 Готово и работает: окно настроек (Profiles / Profile Settings / Hotkeys /
 General), профили с CRUD (при первом запуске список пуст), превью (ленивая
@@ -35,8 +35,14 @@ overlay/settings, next profile, quit, профильные), **трей** (ик�
 (второй запуск показывает настройки первого) и **переключение профилей по
 процессу** (событийный `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` без
 таймерного опроса и debounce, реальное время в пикере процессов, fallback
-только для привязанных к процессу активных профилей). Это примерно **82 %**
-итогового пользовательского функционала.
+только для привязанных к процессу активных профилей). Начата **фаза 0**:
+workspace разделён на `cdo-core` / `cdo-platform` / `cdo-platform-windows` /
+`cdo-ui` / `cdo-app` / `cdo` / `cdo-bench`, Win32 и `unsafe` изолированы в
+`cdo-platform-windows`, остальные крейты используют безопасные трейты и
+`#![forbid(unsafe_code)]` (ADR 0005). Это примерно **85 %** итогового
+пользовательского функционала; в фазе 0 ещё остаются вынос оркестрации из
+`OverlayApp` и распил `ui.rs`, стабильные ID, логирование/panic hook, CI и
+unsafe-линты.
 
 Осталось перенести/сделать (оценка — доля оставшейся работы):
 
@@ -51,13 +57,14 @@ overlay/settings, next profile, quit, профильные), **трей** (ик�
 
 ### Рекомендуемый порядок дальнейших шагов
 
-1. **Фаза 0**: workspace-разделение на `cdo-core` / `cdo-platform` /
-   `cdo-platform-windows` / `cdo-ui` / `cdo-app` / тонкий bin, трейт платформы
-   и fake-реализация, линты и `forbid(unsafe_code)` вне платформенного крейта,
-   panic hook и логи, Linux-check в CI. Поведение UI не меняется.
-   Сейчас Win32-модули изолированы на уровне модулей (`hotkey_service.rs`,
-   `tray_service.rs`, `single_instance.rs`, `process_service.rs`, `overlay/`);
-   их желательно вынести в платформенный крейт до hardening.
+1. **Фаза 0** (в работе): workspace-разделение на `cdo-core` /
+   `cdo-platform` / `cdo-platform-windows` / `cdo-ui` / `cdo-app` / тонкий
+   `cdo`, трейт платформы и fake-реализация, `forbid(unsafe_code)` вне
+   платформенного крейта — сделано (ADR 0005). Осталось: вынести
+   оркестрацию/сервисы из `OverlayApp` в `cdo-app` и разбить `ui.rs` на
+   view-модули, стабильные `ProfileId`/`MonitorId`, panic hook и
+   логирование, Linux-check в CI, включение unsafe-линтов. Поведение UI не
+   меняется.
 2. **GIF** — базово готово (см. фазу 5); доводка памяти — вместе с hardening.
 3. **Hardening и паритет** (фаза 7): soak-тесты, сон/пробуждение, hotplug,
    per-user/portable-конфиг, бенчмарки оверлея/GIF, финальные бюджеты,
@@ -80,14 +87,25 @@ overlay/settings, next profile, quit, профильные), **трей** (ик�
 - **Hover-попап превью** как в старой версии: решить, нужен ли отдельный
   попап при наведении на строку; сейчас его роль выполняют миниатюры и
   крупное превью в Profile Settings.
-- **Архитектурный долг (фаза 0):** один бинарный крейт (домен, UI и Win32
-  вместе), `ui.rs` — «божественный» файл (~2800 строк), долгоживущее
+- **Архитектурный долг (фаза 0, частично закрыт):** workspace, платформенный
+  трейт + fake и изоляция unsafe сделаны (ADR 0005); `cdo-core` больше не
+  смешивает декодирование и egui-кэш (`media.rs` и `preview_cache.rs`).
+  Осталось: `ui.rs` — всё ещё большой файл с оркестрацией/сервисами внутри
+  `OverlayApp` (вынести в `cdo-app` и разбить на view-модули), долгоживущее
   состояние хранит индексы `usize` вместо стабильных `ProfileId` (индексы
-  ремапятся вручную при move/remove), `images.rs` смешивает чистое
-  декодирование и egui-кэш превью. Вынести в workspace-крейты и стабильные
-  ID до добавления хоткеев/трея/процессов.
+  ремапятся вручную при move/remove).
 
 ## Фаза 0. Инженерный фундамент
+
+**Статус:** в работе. Сделано: workspace-разделение на `cdo-core`,
+`cdo-platform`, `cdo-platform-windows`, `cdo-ui`, `cdo-app`, `cdo` и
+`cdo-bench`; безопасные трейты/DTO и `FakePlatform`; перенос всех Win32/COM-
+модулей и `unsafe` в `cdo-platform-windows`; `#![forbid(unsafe_code)]` в
+остальных крейтах; target-зависимость платформенного крейта в тонком `cdo`
+(ADR 0005). Осталось: вынести оркестрацию/сервисы из `OverlayApp` в
+`cdo-app` и разбить `ui.rs` на view-модули, стабильные `ProfileId`/`MonitorId`,
+`thiserror`/`tracing` + panic hook, CI/Linux-check, `cargo deny`/audit и
+включение clippy-линтов по `unsafe`-блокам.
 
 **Результат:** workspace и правила, при которых дальнейший код нельзя случайно
 сделать непереносимым или небезопасным. Поведение UI не меняется.
@@ -167,9 +185,10 @@ overlay/settings, next profile, quit, профильные), **трей** (ик�
 
 ## Фаза 3. Статический оверлей (Windows)
 
-**Статус:** реализован аппаратно-ускоренный бэкенд (`src/overlay/mod.rs` —
-платформенно-независимый фасад, `src/overlay/windows.rs` — Direct3D 11 +
-DirectComposition, `src/overlay/stub.rs` — заглушка для других ОС).
+**Статус:** реализован аппаратно-ускоренный бэкенд (`crates/cdo-platform/src/overlay.rs` —
+безопасный трейт и DTO, `crates/cdo-platform-windows/src/overlay.rs` —
+Direct3D 11 + DirectComposition; portable UI использует трейт `OverlayService`,
+а `FakePlatform` даёт заглушку для других ОС).
 UI-поток только публикует последний `OverlayRequest` в mailbox и будит поток
 оверлея одним сообщением. Поток оверлея владеет composition-окном
 (`WS_EX_NOREDIRECTIONBITMAP | TRANSPARENT | TOPMOST | TOOLWINDOW | NOACTIVATE`),
@@ -213,13 +232,13 @@ click-through, topmost, без активации и taskbar-кнопки.
 ## Фаза 4. Хоткеи, трей, single instance, lifecycle
 
 **Статус:** глобальные хоткеи, трей и single instance реализованы:
-`src/hotkeys.rs` (парсер, нормализация, разрешение конфликтов,
-пунктуационные/OEM-клавиши), `src/hotkey_service.rs` (скрытое окно в
+`crates/cdo-core/src/hotkeys.rs` (парсер, нормализация, разрешение конфликтов,
+пунктуационные/OEM-клавиши), `crates/cdo-platform-windows/src/hotkey_service.rs` (скрытое окно в
 отдельном потоке, `RegisterHotKey`, канал событий Pressed/Report),
-`src/tray_service.rs` (иконка-логотип из старого проекта, вшита в exe;
+`crates/cdo-platform-windows/src/tray_service.rs` (иконка-логотип из старого проекта, вшита в exe;
 нативное меню Windows с переключением тёмной/светлой темы через
 `SetPreferredAppMode`/`FlushMenuThemes`, `TaskbarCreated`),
-`src/single_instance.rs` (именованный мьютекс и
+`crates/cdo-platform-windows/src/single_instance.rs` (именованный мьютекс и
 окно-слушатель, второй запуск показывает настройки первого), UI (захват по
 физической позиции клавиши, запрет назначения уже занятого сочетания с
 подсказкой владельца и удержанием в режиме ввода, ПКМ — очистка поля, снятие
@@ -248,7 +267,7 @@ click-through, topmost, без активации и taskbar-кнопки.
 
 ## Фаза 5. GIF
 
-**Статус:** базовый объём реализован (`src/gif.rs` + `overlay/windows.rs`):
+**Статус:** базовый объём реализован (`crates/cdo-core/src/gif.rs` + `crates/cdo-platform-windows/src/overlay.rs`):
 `image::GifDecoder` с disposal 0–3, лимиты 1000 кадров и 48 Мпк суммарно,
 задержки 0–10 мс → 100 мс (браузерное правило), 20–10000 мс, кадры загружаются в одну GPU-текстуру
 (`D3D11_USAGE_DEFAULT`) и сменяются по `WM_TIMER` только пока оверлей видим;
@@ -273,7 +292,7 @@ click-through, topmost, без активации и taskbar-кнопки.
 
 ## Фаза 6. Переключение по процессу
 
-**Статус:** реализовано. `src/process_service.rs` — отдельный поток
+**Статус:** реализовано. `crates/cdo-platform-windows/src/process_service.rs` — отдельный поток
 `cdo-process` со скрытым окном и `SetWinEventHook(EVENT_SYSTEM_FOREGROUND,
 WINEVENT_OUTOFCONTEXT)`; опроса активного окна по таймеру и debounce нет —
 поток спит в цикле сообщений, сразу после системного события определяет exe
@@ -281,7 +300,7 @@ WINEVENT_OUTOFCONTEXT)`; опроса активного окна по тайм�
 `QueryFullProcessImageNameW`. Собственный процесс и неопределимый процесс
 игнорируются. Есть один запрос на перепроверку после правок
 привязки/fallback (не периодический опрос и не опрос на старте).
-`src/profile_switch.rs` — чистая функция `resolve_switch`: совпадение
+`crates/cdo-core/src/profile_switch.rs` — чистая функция `resolve_switch`: совпадение
 активирует первый профиль в списке, fallback-режимы применяются только если
 активный профиль сам привязан к процессу (профили без `process` — ручное
 управление); явная активация профиля показывает оверлей. Повторная привязка

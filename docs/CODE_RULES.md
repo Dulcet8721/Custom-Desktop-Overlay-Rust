@@ -89,7 +89,7 @@ cdo-core + cdo-platform + cdo-ui <- cdo-app <- cdo
   крейтах запрещены.
 - Отдельный benchmark-only бинарник (`cdo-bench`) — документированное
   исключение: он не входит в основной бинарник, а его Win32-код замера
-  изолирован в `src/bench_metrics.rs` с безопасным API и SAFETY-комментариями.
+  изолирован в `crates/cdo-bench/src/metrics.rs` с безопасным API и SAFETY-комментариями.
 
 ### Правила для каждого unsafe-блока
 

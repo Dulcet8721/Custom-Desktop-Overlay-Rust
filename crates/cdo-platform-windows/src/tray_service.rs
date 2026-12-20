@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 //! System tray icon and native right-click menu.
 //!
 //! Windows owns a hidden top-level window on a dedicated thread (like the
@@ -8,17 +9,7 @@
 //! clicks become [`TrayEvent`]s drained by the UI; non-Windows builds get a
 //! stub.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayEvent {
-    /// Double-click on the icon or "Settings" in the context menu.
-    ToggleSettings,
-    /// "Hide overlay" menu item.
-    ToggleOverlay,
-    /// "Next profile" menu item.
-    NextProfile,
-    /// "Quit" menu item.
-    Quit,
-}
+pub use cdo_platform::TrayEvent;
 
 pub struct TrayService {
     #[cfg(windows)]
@@ -71,6 +62,20 @@ impl TrayService {
     }
 }
 
+impl cdo_platform::TrayService for TrayService {
+    fn drain(&self) -> Vec<TrayEvent> {
+        TrayService::drain(self)
+    }
+
+    fn set_hide_overlay(&self, hidden: bool) {
+        TrayService::set_hide_overlay(self, hidden);
+    }
+
+    fn set_dark_theme(&self, dark: bool) {
+        TrayService::set_dark_theme(self, dark);
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use std::cell::RefCell;
@@ -100,7 +105,7 @@ mod win {
     use windows::core::{PCSTR, PCWSTR};
 
     use super::TrayEvent;
-    use crate::app_icon::logo_icon_entry;
+    use cdo_core::icon::logo_icon_entry;
 
     const WM_APP_TRAY: u32 = WM_APP + 1;
     const WM_APP_THEME: u32 = WM_APP + 2;

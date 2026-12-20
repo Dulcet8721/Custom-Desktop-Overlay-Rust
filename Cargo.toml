@@ -1,16 +1,24 @@
-[package]
-name = "custom-desktop-overlay"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+cdo-core = { path = "crates/cdo-core" }
+cdo-platform = { path = "crates/cdo-platform" }
+cdo-platform-windows = { path = "crates/cdo-platform-windows" }
+cdo-ui = { path = "crates/cdo-ui" }
+cdo-app = { path = "crates/cdo-app" }
+
 eframe = { version = "0.38.0", features = ["glow"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 
-[target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", default-features = false }
 # Официальные безопасные COM/Direct3D-обёртки Microsoft для GPU-оверлея.
 windows = { version = "0.62", features = [

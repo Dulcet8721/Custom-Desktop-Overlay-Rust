@@ -1,0 +1,8 @@
+[package]
+name = "cdo-platform"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+cdo-core.workspace = true

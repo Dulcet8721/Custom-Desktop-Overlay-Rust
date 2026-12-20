@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 //! Global hotkey registration.
 //!
 //! Windows `RegisterHotKey` works per thread and delivers `WM_HOTKEY` to the
@@ -6,31 +7,7 @@
 //! pressed actions / registration errors; non-Windows builds get a stub whose
 //! `start` returns `None` and the UI keeps working with capture + config.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HotkeyBinding {
-    pub id: i32,
-    pub key: String,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegistrationError {
-    pub id: i32,
-    pub key: String,
-    pub message: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HotkeyEvent {
-    Pressed(i32),
-    /// Result of the latest binding update; an empty list means every
-    /// enabled shortcut is registered.
-    Report(Vec<RegistrationError>),
-    /// The active window's taskbar button was clicked (Windows: the window
-    /// has no WS_MINIMIZEBOX, so Explorer sends no message; detected by the
-    /// taskbar watch hook).
-    TaskbarClick,
-}
+pub use cdo_platform::{HotkeyBinding, HotkeyEvent, RegistrationError};
 
 pub struct HotkeyService {
     #[cfg(windows)]
@@ -73,6 +50,16 @@ impl HotkeyService {
     }
 }
 
+impl cdo_platform::HotkeyService for HotkeyService {
+    fn set_bindings(&self, bindings: Vec<HotkeyBinding>) {
+        HotkeyService::set_bindings(self, bindings);
+    }
+
+    fn drain(&self) -> Vec<HotkeyEvent> {
+        HotkeyService::drain(self)
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use std::cell::Cell;
@@ -105,7 +92,7 @@ mod win {
     use windows::core::PCWSTR;
 
     use super::{HotkeyBinding, HotkeyEvent, RegistrationError};
-    use crate::hotkeys::{self, ParsedHotkey};
+    use cdo_core::hotkeys::{self, ParsedHotkey};
 
     const WM_APP_BINDINGS: u32 = WM_APP + 1;
     const WM_APP_TASKBAR_CLICK: u32 = WM_APP + 2;

@@ -7,12 +7,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/logo.ico");
+    println!("cargo:rerun-if-changed=../../assets/logo.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let icon = manifest_dir.join("assets").join("logo.ico");
+    let icon = manifest_dir
+        .join("..")
+        .join("..")
+        .join("assets")
+        .join("logo.ico");
     if !icon.is_file() {
         return;
     }

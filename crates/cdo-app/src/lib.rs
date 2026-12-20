@@ -1,30 +1,15 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-
-mod app_icon;
-mod config;
-mod frame_cap;
-mod geometry;
-mod gif;
-mod hotkey_service;
-mod hotkeys;
-mod images;
-mod monitors;
-mod overlay;
-mod platform;
-mod process_service;
-mod profile_switch;
-mod single_instance;
-mod tray_service;
-mod ui;
+//! Portable application orchestration: startup, renderer fallback and
+//! composition of the settings UI over the safe [`cdo_platform::Platform`].
+#![forbid(unsafe_code)]
 
 use std::env;
 use std::path::PathBuf;
 
-use config::AppConfig;
+use cdo_core::config::{self, AppConfig};
+use cdo_core::frame_cap::FrameCap;
+use cdo_platform::{InstanceListener, InstanceStart, PlatformHandle};
+use cdo_ui::OverlayApp;
 use eframe::egui;
-use frame_cap::FrameCap;
-use single_instance::InstanceListener;
-use ui::OverlayApp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WgpuBackend {
@@ -165,9 +150,16 @@ fn base_options(window: Option<(i32, i32)>) -> eframe::NativeOptions {
         .with_max_inner_size([400.0, 400.0])
         .with_resizable(false)
         .with_minimize_button(false)
-        .with_maximize_button(false);
-    if let Some(icon) = app_icon::logo_icon_data(64) {
-        viewport = viewport.with_icon(icon);
+        .with_maximize_button(false)
+        // The app starts in the tray; the settings window is shown from the
+        // tray, the toggle-settings hotkey or a second launch.
+        .with_visible(false);
+    if let Some(icon) = cdo_core::icon::logo_icon_image(64) {
+        viewport = viewport.with_icon(egui::IconData {
+            rgba: icon.rgba,
+            width: icon.width,
+            height: icon.height,
+        });
     }
     if let Some((x, y)) = window {
         viewport = viewport.with_position([x as f32, y as f32]);
@@ -192,9 +184,10 @@ fn build_app(
     cc: &eframe::CreationContext<'_>,
     renderer: String,
     choice: RendererChoice,
+    platform: PlatformHandle,
     mut config: AppConfig,
     config_path: PathBuf,
-    instance_listener: Option<InstanceListener>,
+    instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
     config.renderer = choice.to_config();
     if let Err(error) = config::save(&config_path, &config) {
@@ -210,6 +203,7 @@ fn build_app(
         cc,
         renderer,
         frame_cap,
+        platform,
         config,
         config_path,
         instance_listener,
@@ -220,7 +214,8 @@ fn run_glow(
     choice: RendererChoice,
     config: AppConfig,
     config_path: PathBuf,
-    instance_listener: Option<InstanceListener>,
+    platform: PlatformHandle,
+    instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
     let mut options = base_options(config.window.position());
     options.renderer = eframe::Renderer::Glow;
@@ -231,10 +226,18 @@ fn run_glow(
         "Custom Desktop Overlay",
         options,
         Box::new(move |cc| {
-            let renderer = glow_renderer(cc)
+            let renderer = glow_renderer(cc, &platform)
                 .map(|name| format!("glow / OpenGL / {name}"))
                 .unwrap_or_else(|| "glow / OpenGL".to_owned());
-            build_app(cc, renderer, choice, config, config_path, instance_listener)
+            build_app(
+                cc,
+                renderer,
+                choice,
+                platform,
+                config,
+                config_path,
+                instance_listener,
+            )
         }),
     )
 }
@@ -243,7 +246,8 @@ fn run_wgpu(
     choice: RendererChoice,
     config: AppConfig,
     config_path: PathBuf,
-    instance_listener: Option<InstanceListener>,
+    platform: PlatformHandle,
+    instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
     let mut options = base_options(config.window.position());
     options.renderer = eframe::Renderer::Wgpu;
@@ -271,13 +275,22 @@ fn run_wgpu(
                 .as_ref()
                 .map(|info| format!("wgpu / {} / {}", backend_name(info.backend), info.name))
                 .unwrap_or_else(|| "wgpu".to_owned());
-            build_app(cc, renderer, choice, config, config_path, instance_listener)
+            build_app(
+                cc,
+                renderer,
+                choice,
+                platform,
+                config,
+                config_path,
+                instance_listener,
+            )
         }),
     )
 }
 
-fn glow_renderer(cc: &eframe::CreationContext<'_>) -> Option<String> {
-    platform::glow_renderer_name(cc.gl.as_ref()?)
+fn glow_renderer(cc: &eframe::CreationContext<'_>, platform: &PlatformHandle) -> Option<String> {
+    let gl = cc.gl.as_ref()?;
+    platform.glow_renderer_name(&**gl)
 }
 
 fn relaunch_with_plan(plan: &[RendererChoice]) -> eframe::Result {
@@ -294,10 +307,12 @@ fn relaunch_with_plan(plan: &[RendererChoice]) -> eframe::Result {
     Ok(())
 }
 
-fn main() -> eframe::Result {
-    let (instance_guard, mut instance_listener) = match single_instance::start() {
-        single_instance::InstanceStart::Existing => return Ok(()),
-        single_instance::InstanceStart::Primary { guard, listener } => (guard, listener),
+/// Run the application with the platform implementation chosen by the
+/// composition-root binary.
+pub fn run(platform: PlatformHandle) -> eframe::Result {
+    let (instance_guard, mut instance_listener) = match platform.start_single_instance() {
+        InstanceStart::Existing => return Ok(()),
+        InstanceStart::Primary { guard, listener } => (guard, listener),
     };
 
     let config_path = config::default_path();
@@ -313,7 +328,7 @@ fn main() -> eframe::Result {
         .unwrap_or_else(|| renderer_plan(RendererChoice::from_config(&config.renderer)));
 
     let Some((current, remaining)) = plan.split_first() else {
-        platform::show_error("Не удалось определить ни один вариант рендера.");
+        platform.show_error("Не удалось определить ни один вариант рендера.");
         return Ok(());
     };
     let current = *current;
@@ -323,12 +338,14 @@ fn main() -> eframe::Result {
             current,
             config.clone(),
             config_path.clone(),
+            platform.clone(),
             instance_listener.take(),
         ),
         RendererChoice::Wgpu(_) => run_wgpu(
             current,
             config.clone(),
             config_path.clone(),
+            platform.clone(),
             instance_listener.take(),
         ),
     };
@@ -352,7 +369,7 @@ fn main() -> eframe::Result {
                 return relaunch_with_plan(remaining);
             }
 
-            platform::show_error(&format!(
+            platform.show_error(&format!(
                 "Не удалось запустить рендер '{}'.\n\n{error}",
                 current.as_str()
             ));

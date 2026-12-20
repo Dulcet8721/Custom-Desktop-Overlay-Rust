@@ -9,19 +9,19 @@ use egui::{
     vec2,
 };
 
-use crate::config::{self, AppConfig, ProfileConfig};
-use crate::frame_cap::FrameCap;
-use crate::geometry::{self, RectI};
-use crate::hotkey_service::{HotkeyBinding, HotkeyEvent, HotkeyService};
-use crate::hotkeys;
-use crate::images::{self, PreviewCache, PreviewEntry};
-use crate::monitors::{self, MonitorInfo, MonitorWatcher};
-use crate::overlay::{OverlayRequest, OverlayService};
-use crate::platform;
-use crate::process_service::{self, ProcessChoice, ProcessEvent, ProcessWatcher, WindowWatcher};
-use crate::profile_switch::{self, FallbackMode, SwitchAction, SwitchProfile};
-use crate::single_instance::{InstanceEvent, InstanceListener};
-use crate::tray_service::{TrayEvent, TrayService};
+use cdo_core::config::{self, AppConfig, ProfileConfig};
+use cdo_core::frame_cap::FrameCap;
+use cdo_core::geometry::{self, RectI};
+use cdo_core::hotkeys;
+use cdo_core::media;
+use cdo_core::profile_switch::{self, FallbackMode, SwitchAction, SwitchProfile};
+use cdo_platform::{
+    HotkeyBinding, HotkeyEvent, HotkeyService, InstanceEvent, InstanceListener, MonitorInfo,
+    MonitorWatcher, OverlayRequest, OverlayService, PlatformHandle, ProcessChoice, ProcessEvent,
+    ProcessWatcher, TrayEvent, TrayService, WindowWatcher,
+};
+
+use crate::preview_cache::{PreviewCache, PreviewEntry};
 
 const GREEN: Color32 = Color32::from_rgb(86, 184, 126);
 const GRAY: Color32 = Color32::from_gray(138);
@@ -197,7 +197,8 @@ pub struct OverlayApp {
     global_hotkeys: Vec<Hotkey>,
     profile_hotkeys: Vec<Hotkey>,
     monitors: Vec<MonitorInfo>,
-    monitor_watcher: Option<MonitorWatcher>,
+    monitor_watcher: Option<Box<dyn MonitorWatcher>>,
+    platform: PlatformHandle,
     previews: PreviewCache,
     image_notice: Option<(u64, String)>,
     profiles_scroll_override: Option<f32>,
@@ -209,7 +210,7 @@ pub struct OverlayApp {
     renderer: config::RendererConfig,
     config_saved: bool,
     frame_cap: FrameCap,
-    overlay: Option<OverlayService>,
+    overlay: Option<Box<dyn OverlayService>>,
     overlay_applied: Option<OverlayRequest>,
     overlay_reload_token: u64,
     /// Profile ID and result channel of an image dialog running on a worker
@@ -222,17 +223,17 @@ pub struct OverlayApp {
     /// Modal list of running processes waiting for the user's choice.
     process_picker: Option<ProfilePicker>,
     /// Window open/close listener active only while the picker is open.
-    process_picker_watcher: Option<WindowWatcher>,
+    process_picker_watcher: Option<Box<dyn WindowWatcher>>,
     /// A window event arrived while the picker list was already reloading.
     process_reload_pending: bool,
     /// Duplicate process-binding rejection, keyed by target profile id.
     process_binding_error: Option<(u64, String)>,
     previews_enabled: bool,
     animate_gif_previews: bool,
-    tray_service: Option<TrayService>,
-    process_watcher: Option<ProcessWatcher>,
-    instance_listener: Option<InstanceListener>,
-    hotkey_service: Option<HotkeyService>,
+    tray_service: Option<Box<dyn TrayService>>,
+    process_watcher: Option<Box<dyn ProcessWatcher>>,
+    instance_listener: Option<Box<dyn InstanceListener>>,
+    hotkey_service: Option<Box<dyn HotkeyService>>,
     hotkey_bindings_applied: Vec<HotkeyBinding>,
     hotkey_registration_errors: HashMap<i32, String>,
     hotkey_capture: Option<HotkeySlot>,
@@ -260,12 +261,18 @@ pub struct OverlayApp {
 
 impl OverlayApp {
     #[allow(dead_code)] // Used by the benchmark binary, not by main.rs.
-    pub fn new(cc: &eframe::CreationContext<'_>, renderer: String, frame_cap: FrameCap) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        renderer: String,
+        frame_cap: FrameCap,
+        platform: PlatformHandle,
+    ) -> Self {
         // The benchmark measures the settings window only, without an overlay.
         Self::build(
             cc,
             renderer,
             frame_cap,
+            platform,
             AppConfig::first_run(),
             None,
             false,
@@ -278,14 +285,16 @@ impl OverlayApp {
         cc: &eframe::CreationContext<'_>,
         renderer: String,
         frame_cap: FrameCap,
+        platform: PlatformHandle,
         config: AppConfig,
         config_path: PathBuf,
-        instance_listener: Option<InstanceListener>,
+        instance_listener: Option<Box<dyn InstanceListener>>,
     ) -> Self {
         Self::build(
             cc,
             renderer,
             frame_cap,
+            platform,
             config,
             Some(config_path),
             true,
@@ -293,20 +302,22 @@ impl OverlayApp {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         cc: &eframe::CreationContext<'_>,
         renderer: String,
         frame_cap: FrameCap,
+        platform: PlatformHandle,
         config: AppConfig,
         config_path: Option<PathBuf>,
         enable_overlay: bool,
-        instance_listener: Option<InstanceListener>,
+        instance_listener: Option<Box<dyn InstanceListener>>,
     ) -> Self {
         cc.egui_ctx.all_styles_mut(shared_style);
 
         eprintln!("renderer: {renderer}");
 
-        let monitors = monitors::list();
+        let monitors = platform.list_monitors();
         eprintln!("monitors: {} detected", monitors.len());
         #[cfg(debug_assertions)]
         for monitor in &monitors {
@@ -314,9 +325,9 @@ impl OverlayApp {
         }
 
         let previews = PreviewCache::new(cc.egui_ctx.clone());
-        let monitor_watcher = MonitorWatcher::start({
+        let monitor_watcher = platform.start_monitor_watcher({
             let ctx = cc.egui_ctx.clone();
-            move || ctx.request_repaint()
+            Box::new(move || ctx.request_repaint())
         });
         if monitor_watcher.is_none() {
             eprintln!("monitors: display-change watcher unavailable; polling instead");
@@ -357,7 +368,7 @@ impl OverlayApp {
                 process: profile
                     .process
                     .as_deref()
-                    .and_then(process_service::normalize_process),
+                    .and_then(profile_switch::normalize_process_name),
                 monitor,
                 offset_x: profile.offset_x,
                 offset_y: profile.offset_y,
@@ -445,7 +456,7 @@ impl OverlayApp {
             .or_else(|| (!profiles.is_empty()).then_some(0));
 
         let overlay = if enable_overlay {
-            let overlay = OverlayService::start();
+            let overlay = platform.start_overlay();
             if overlay.is_none() {
                 eprintln!("overlay: could not start the overlay window thread");
             }
@@ -459,7 +470,8 @@ impl OverlayApp {
         // settings window is hidden.
         let hotkey_service = if enable_overlay {
             let wake_ctx = cc.egui_ctx.clone();
-            let service = HotkeyService::start(Box::new(move || wake_ctx.request_repaint()));
+            let service =
+                platform.start_hotkey_service(Box::new(move || wake_ctx.request_repaint()));
             if service.is_none() {
                 eprintln!("hotkeys: could not start the global hotkey listener");
             }
@@ -470,7 +482,7 @@ impl OverlayApp {
 
         let tray_service = if enable_overlay {
             let wake_ctx = cc.egui_ctx.clone();
-            let service = TrayService::start(
+            let service = platform.start_tray_service(
                 Box::new(move || wake_ctx.request_repaint()),
                 config.general.theme != "light",
             );
@@ -484,7 +496,8 @@ impl OverlayApp {
 
         let process_watcher = if enable_overlay {
             let wake_ctx = cc.egui_ctx.clone();
-            let service = ProcessWatcher::start(Box::new(move || wake_ctx.request_repaint()));
+            let service =
+                platform.start_process_watcher(Box::new(move || wake_ctx.request_repaint()));
             if service.is_none() {
                 eprintln!("process watcher: could not start the foreground listener");
             }
@@ -496,6 +509,21 @@ impl OverlayApp {
         if let Some(listener) = &instance_listener {
             let wake_ctx = cc.egui_ctx.clone();
             listener.set_wake(Box::new(move || wake_ctx.request_repaint()));
+        }
+
+        // Normal launch is hidden in the tray. If neither tray nor global
+        // hotkeys could start, show the window immediately so the app cannot
+        // become inaccessible.
+        let start_hidden = enable_overlay && (hotkey_service.is_some() || tray_service.is_some());
+        if start_hidden {
+            // eframe briefly shows the window after the first painted frame
+            // (its anti-white-flash path); hide it again in that same frame so
+            // a normal launch stays in the tray from the start.
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
 
         let app = Self {
@@ -513,6 +541,7 @@ impl OverlayApp {
             profile_hotkeys,
             monitors,
             monitor_watcher,
+            platform,
             previews,
             image_notice: None,
             profiles_scroll_override: None,
@@ -549,7 +578,7 @@ impl OverlayApp {
             hotkey_reset_error: None,
             hotkey_enable_error: None,
             quit_requested: false,
-            settings_visible: true,
+            settings_visible: !start_hidden,
             window_position: config.window.position(),
         };
         app.apply_theme(&cc.egui_ctx);
@@ -591,17 +620,17 @@ impl OverlayApp {
 
     fn refresh_monitors(&mut self) {
         self.last_monitor_refresh = Instant::now();
-        let new = monitors::list();
+        let new = self.platform.list_monitors();
         if new.is_empty() || new == self.monitors {
             return;
         }
 
         let old = std::mem::replace(&mut self.monitors, new);
         for profile in &mut self.profiles {
-            profile.monitor = monitors::remap_index(&old, &self.monitors, profile.monitor);
+            profile.monitor = cdo_platform::remap_index(&old, &self.monitors, profile.monitor);
         }
         self.monitor_selection =
-            monitors::remap_index(&old, &self.monitors, self.monitor_selection);
+            cdo_platform::remap_index(&old, &self.monitors, self.monitor_selection);
         eprintln!(
             "monitors: configuration changed, {} display(s)",
             self.monitors.len()
@@ -622,10 +651,11 @@ impl OverlayApp {
         let profile_id = profile.id;
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = ctx.clone();
+        let platform = std::sync::Arc::clone(&self.platform);
         let spawned = std::thread::Builder::new()
             .name("cdo-image-dialog".to_owned())
             .spawn(move || {
-                let path = platform::choose_image_file();
+                let path = platform.choose_image_file();
                 let _ = tx.send(path);
                 wake.request_repaint();
             });
@@ -665,10 +695,11 @@ impl OverlayApp {
         let profile_id = profile.id;
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = ctx.clone();
+        let platform = std::sync::Arc::clone(&self.platform);
         let spawned = std::thread::Builder::new()
             .name("cdo-exe-dialog".to_owned())
             .spawn(move || {
-                let path = platform::choose_executable_file();
+                let path = platform.choose_executable_file();
                 let _ = tx.send(path);
                 wake.request_repaint();
             });
@@ -691,7 +722,7 @@ impl OverlayApp {
                     let process = path
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .and_then(process_service::normalize_process);
+                        .and_then(profile_switch::normalize_process_name);
                     if let Some(process) = process {
                         self.set_profile_process_by_id(profile_id, Some(process));
                     }
@@ -714,10 +745,11 @@ impl OverlayApp {
         let profile_id = profile.id;
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = ctx.clone();
+        let platform = std::sync::Arc::clone(&self.platform);
         let spawned = std::thread::Builder::new()
             .name("cdo-process-list".to_owned())
             .spawn(move || {
-                let choices = process_service::list_window_processes();
+                let choices = platform.list_window_processes();
                 let _ = tx.send(choices);
                 wake.request_repaint();
             });
@@ -739,10 +771,11 @@ impl OverlayApp {
         let profile_id = picker.profile_id;
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = ctx.clone();
+        let platform = std::sync::Arc::clone(&self.platform);
         let spawned = std::thread::Builder::new()
             .name("cdo-process-list".to_owned())
             .spawn(move || {
-                let choices = process_service::list_window_processes();
+                let choices = platform.list_window_processes();
                 let _ = tx.send(choices);
                 wake.request_repaint();
             });
@@ -778,8 +811,9 @@ impl OverlayApp {
         }
         if self.process_picker_watcher.is_none() {
             let wake_ctx = ctx.clone();
-            self.process_picker_watcher =
-                WindowWatcher::start(Box::new(move || wake_ctx.request_repaint()));
+            self.process_picker_watcher = self
+                .platform
+                .start_window_watcher(Box::new(move || wake_ctx.request_repaint()));
         }
     }
 
@@ -812,7 +846,7 @@ impl OverlayApp {
         let changed = self
             .process_picker_watcher
             .as_ref()
-            .is_some_and(WindowWatcher::changed);
+            .is_some_and(|watcher| watcher.changed());
         if !changed || self.process_picker.is_none() {
             return;
         }
@@ -831,7 +865,7 @@ impl OverlayApp {
     }
 
     fn process_owner_except(&self, process: &str, profile_id: u64) -> Option<String> {
-        let normalized = process_service::normalize_process(process)?;
+        let normalized = profile_switch::normalize_process_name(process)?;
         self.profiles
             .iter()
             .find(|profile| {
@@ -839,7 +873,7 @@ impl OverlayApp {
                     && profile
                         .process
                         .as_deref()
-                        .and_then(process_service::normalize_process)
+                        .and_then(profile_switch::normalize_process_name)
                         .as_deref()
                         == Some(normalized.as_str())
             })
@@ -1028,7 +1062,7 @@ impl OverlayApp {
         else {
             return;
         };
-        match images::probe(&path) {
+        match media::probe(&path) {
             Ok(_) => {
                 if let Some(profile) = self.profiles.get_mut(index) {
                     profile.image = Some(path.to_string_lossy().into_owned());
@@ -2029,7 +2063,7 @@ impl OverlayApp {
                 if let Some(profile) = self.profiles.get(index)
                     && let Some(path) = self.resolve_image_path(profile)
                 {
-                    platform::reveal_in_file_manager(&path);
+                    self.platform.reveal_in_file_manager(&path);
                 }
             }
             ProfileAction::Remove(index) => self.remove_profile(index),
@@ -4629,7 +4663,7 @@ impl eframe::App for OverlayApp {
         let monitor_event = self
             .monitor_watcher
             .as_ref()
-            .is_some_and(MonitorWatcher::changed);
+            .is_some_and(|watcher| watcher.changed());
         let fallback_due = self.monitor_watcher.is_none()
             && self.last_monitor_refresh.elapsed() >= MONITOR_REFRESH_INTERVAL;
         #[cfg(debug_assertions)]

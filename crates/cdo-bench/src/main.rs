@@ -2,64 +2,9 @@
 // It runs the real settings UI with a fixed workload and samples process
 // resources from Windows (CPU, working set/private bytes, GPU counters).
 #![cfg_attr(not(windows), allow(dead_code))]
+#![allow(unsafe_code)] // Documented benchmark-only exception (see CODE_RULES.md).
 
 #[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../app_icon.rs"]
-mod app_icon;
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../config.rs"]
-mod config;
-#[cfg(windows)]
-#[path = "../frame_cap.rs"]
-mod frame_cap;
-#[cfg(windows)]
-#[path = "../geometry.rs"]
-mod geometry;
-#[cfg(windows)]
-#[path = "../gif.rs"]
-mod gif;
-#[cfg(windows)]
-#[path = "../hotkey_service.rs"]
-mod hotkey_service;
-#[cfg(windows)]
-#[path = "../hotkeys.rs"]
-mod hotkeys;
-#[cfg(windows)]
-#[path = "../images.rs"]
-mod images;
-#[cfg(windows)]
-#[path = "../monitors.rs"]
-mod monitors;
-#[cfg(windows)]
-#[path = "../overlay/mod.rs"]
-mod overlay;
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../platform.rs"]
-mod platform;
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../process_service.rs"]
-mod process_service;
-#[cfg(windows)]
-#[path = "../profile_switch.rs"]
-mod profile_switch;
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../single_instance.rs"]
-mod single_instance;
-#[cfg(windows)]
-#[allow(dead_code)]
-#[path = "../tray_service.rs"]
-mod tray_service;
-#[cfg(windows)]
-#[path = "../ui.rs"]
-mod ui;
-
-#[cfg(windows)]
-#[path = "../bench_metrics.rs"]
 mod metrics;
 
 #[cfg(windows)]
@@ -68,12 +13,13 @@ mod bench {
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, Instant};
 
+    use cdo_core::frame_cap::FrameCap;
+    use cdo_platform::PlatformHandle;
+    use cdo_ui::OverlayApp;
     use eframe::egui;
     use eframe::wgpu;
 
-    use crate::frame_cap::FrameCap;
     use crate::metrics::{Sample, Sampler};
-    use crate::ui::OverlayApp;
 
     const WARMUP: Duration = Duration::from_secs(2);
     const MEASURE: Duration = Duration::from_secs(8);
@@ -163,12 +109,13 @@ mod bench {
             start: Instant,
             frames: Arc<AtomicU64>,
             first_frame: Arc<OnceLock<Instant>>,
+            platform: PlatformHandle,
         ) -> Self {
             let frame_cap = match config.mode {
                 Mode::Idle => FrameCap::new(None),
                 Mode::Stress => FrameCap::new(Some(60)),
             };
-            let inner = OverlayApp::new(cc, config.backend.label().to_owned(), frame_cap);
+            let inner = OverlayApp::new(cc, config.backend.label().to_owned(), frame_cap, platform);
 
             Self {
                 inner,
@@ -289,6 +236,7 @@ mod bench {
         frames: Arc<AtomicU64>,
         first_frame: Arc<OnceLock<Instant>>,
     ) -> eframe::Result {
+        let platform: PlatformHandle = Arc::new(cdo_platform_windows::WindowsPlatform::new());
         match config.backend {
             Backend::Glow => {
                 let mut options = base_options();
@@ -315,6 +263,7 @@ mod bench {
                             start,
                             frames,
                             first_frame,
+                            platform,
                         )))
                     }),
                 )
@@ -351,6 +300,7 @@ mod bench {
                             start,
                             frames,
                             first_frame,
+                            platform,
                         )))
                     }),
                 )

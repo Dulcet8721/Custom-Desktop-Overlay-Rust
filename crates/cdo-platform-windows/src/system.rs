@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 //! Platform-specific helpers behind a small safe API.
 //!
 //! Everything OS-dependent that is not a window or monitor lives here, so the

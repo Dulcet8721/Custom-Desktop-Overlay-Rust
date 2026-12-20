@@ -9,12 +9,12 @@
 
 ## Решение
 
-- **Трей** (`src/tray_service.rs`): отдельный поток `cdo-tray` с скрытым
+- **Трей** (`crates/cdo-platform-windows/src/tray_service.rs`): отдельный поток `cdo-tray` с скрытым
   top-level окном (`WS_POPUP`) и `Shell_NotifyIconW`
   (`NIF_MESSAGE | NIF_ICON | NIF_TIP`). Иконка — логотип старого C++-проекта
   (`assets/logo.ico`, вшивается через `include_bytes!`; нужный размер
   выбирается из ICO-контейнера и создаётся `CreateIconFromResourceEx`).
-  Тот же логотип встраивается в exe как Windows-ресурс (`build.rs`) и
+  Тот же логотип встраивается в exe как Windows-ресурс (`crates/cdo/build.rs`) и
   задаётся окну настроек через `ViewportBuilder::with_icon`, поэтому он виден
   в заголовке, панели задач, Alt+Tab, Explorer и трее.
   ПКМ открывает **стоковое нативное меню Windows** (`TrackPopupMenu` с
@@ -28,7 +28,7 @@
   `logic()`; `set_hide_overlay` передаёт состояние галочки через
   `AtomicBool`, `set_dark_theme` — через сообщение потоку трея. `Drop` шлёт
   `WM_CLOSE`, ждёт `join` и удаляет иконку (`NIM_DELETE`).
-- **Single instance** (`src/single_instance.rs`): именованный мьютекс
+- **Single instance** (`crates/cdo-platform-windows/src/single_instance.rs`): именованный мьютекс
   `Local\CustomDesktopOverlayRustSingleInstance` и скрытое окно-слушатель
   `CDO_InstanceListener` в отдельном потоке `cdo-instance`. Второй экземпляр
   видит `ERROR_ALREADY_EXISTS`, находит окно первого через `FindWindowW`
@@ -37,7 +37,10 @@
   окно настроек. В `main` guard мьютекса живёт до конца работы; перед
   fallback-перезапуском рендера родитель явно освобождает слушатель и
   мьютекс, чтобы дочерний процесс стал основным.
-- **Закрытие/выход** (`src/ui.rs`): крестик и Alt+F4 скрывают окно, если
+- **Закрытие/выход** (`crates/cdo-ui/src/ui.rs`): обычный запуск стартует
+  скрытым в трее (окно показывается из трея, хоткеем
+  `toggle_settings_window` или повторным запуском; если и трей, и хоткеи
+  недоступны — окно открывается сразу). Крестик и Alt+F4 скрывают окно, если
   доступен трей или сервис хоткеев; иначе приложение закрывается как раньше.
   `Quit` (хоткей или трей) выставляет `quit_requested`, сохраняет конфиг и
   закрывает окно.

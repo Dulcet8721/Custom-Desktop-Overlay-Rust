@@ -77,8 +77,8 @@ impl DecodedGif {
 /// Decode every frame of the GIF at `path`. Single-frame GIFs are returned as
 /// one frame; callers can treat them as static images.
 pub fn decode_gif(path: &Path) -> Result<DecodedGif, String> {
-    let info = crate::images::probe(path)?;
-    let bytes = crate::images::read_limited(path)?;
+    let info = crate::media::probe(path)?;
+    let bytes = crate::media::read_limited(path)?;
 
     let decoder = GifDecoder::new(Cursor::new(bytes))
         .map_err(|error| format!("cannot decode GIF: {error}"))?;
@@ -148,11 +148,11 @@ fn decode_gif_preview_limited(
     max_frames: usize,
     max_pixels: u64,
 ) -> Result<Option<GifPreviewData>, String> {
-    let info = crate::images::probe(path)?;
-    let bytes = crate::images::read_limited(path)?;
+    let info = crate::media::probe(path)?;
+    let bytes = crate::media::read_limited(path)?;
     let decoder = GifDecoder::new(Cursor::new(bytes))
         .map_err(|error| format!("cannot decode GIF: {error}"))?;
-    let (width, height) = crate::images::preview_dimensions_to(info.width, info.height, max_side);
+    let (width, height) = crate::media::preview_dimensions_to(info.width, info.height, max_side);
     let mut frames = Vec::new();
     let mut delays_ms = Vec::new();
     let mut total_pixels: u64 = 0;
@@ -342,9 +342,9 @@ mod tests {
             &path,
             &[(Rgba([200, 100, 50, 255]), 50), (Rgba([0, 0, 0, 255]), 50)],
         );
-        let info = crate::images::probe(&path).expect("probe gif");
+        let info = crate::media::probe(&path).expect("probe gif");
         assert_eq!(info.format, "GIF");
-        let preview = crate::images::decode_preview(&path).expect("preview gif");
+        let preview = crate::media::decode_preview(&path).expect("preview gif");
         assert_eq!((preview.width, preview.height), (4, 4));
         assert_eq!(&preview.rgba[..4], &[200, 100, 50, 255]);
         assert!(looks_like_gif(&path));

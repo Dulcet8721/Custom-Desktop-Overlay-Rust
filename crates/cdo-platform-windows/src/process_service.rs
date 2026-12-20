@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 //! Event-driven foreground-process watcher and window-process picker.
 //!
 //! Windows delivers `EVENT_SYSTEM_FOREGROUND` through `SetWinEventHook`
@@ -11,27 +12,7 @@
 //! picker updates from system events instead of polling. Non-Windows builds
 //! get stubs.
 
-use crate::profile_switch::normalize_process_name;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProcessEvent {
-    /// Foreground change resolved to a lowercase executable name.
-    Foreground { exe: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IconRgba {
-    pub width: u32,
-    pub height: u32,
-    pub pixels: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProcessChoice {
-    pub exe: String,
-    pub title: String,
-    pub icon: Option<IconRgba>,
-}
+pub use cdo_platform::{IconRgba, ProcessChoice, ProcessEvent};
 
 pub struct ProcessWatcher {
     #[cfg(windows)]
@@ -123,9 +104,20 @@ pub fn list_window_processes() -> Vec<ProcessChoice> {
     }
 }
 
-/// Normalize a user-entered/selected executable path for `Profile.process`.
-pub fn normalize_process(value: &str) -> Option<String> {
-    normalize_process_name(value)
+impl cdo_platform::ProcessWatcher for ProcessWatcher {
+    fn drain(&self) -> Vec<ProcessEvent> {
+        ProcessWatcher::drain(self)
+    }
+
+    fn refresh(&self) {
+        ProcessWatcher::refresh(self);
+    }
+}
+
+impl cdo_platform::WindowWatcher for WindowWatcher {
+    fn changed(&self) -> bool {
+        WindowWatcher::changed(self)
+    }
 }
 
 #[cfg(windows)]
@@ -165,7 +157,7 @@ mod win {
     use windows::core::{BOOL, PCWSTR, PWSTR};
 
     use super::{IconRgba, ProcessChoice, ProcessEvent};
-    use crate::profile_switch::normalize_process_name;
+    use cdo_core::profile_switch::normalize_process_name;
 
     const WM_APP_REFRESH: u32 = WM_APP + 1;
 

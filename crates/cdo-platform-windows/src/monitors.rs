@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 //! Real monitor enumeration.
 //!
 //! The stable identifier is the GDI device name (`\\.\DISPLAY1`). The visible
@@ -5,29 +6,7 @@
 //! list is sorted primary-first, then left-to-right, so a given physical setup
 //! gets a stable 0-based order for the config.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MonitorInfo {
-    pub id: String,
-    pub name: String,
-    pub width: i32,
-    pub height: i32,
-    pub refresh_hz: u32,
-    pub dpi: u32,
-    pub x: i32,
-    pub y: i32,
-    pub primary: bool,
-}
-
-impl MonitorInfo {
-    pub fn label(&self) -> String {
-        let refresh = if self.refresh_hz > 1 {
-            format!(" · {} Hz", self.refresh_hz)
-        } else {
-            String::new()
-        };
-        format!("{} ({}×{}{})", self.name, self.width, self.height, refresh)
-    }
-}
+pub use cdo_platform::MonitorInfo;
 
 pub fn list() -> Vec<MonitorInfo> {
     #[cfg(windows)]
@@ -56,11 +35,11 @@ pub struct MonitorWatcher {
 
 impl MonitorWatcher {
     /// `wake` is called from the watcher thread after a display event.
-    pub fn start(wake: impl Fn() + Send + 'static) -> Option<Self> {
+    pub fn start(wake: cdo_platform::Wake) -> Option<Self> {
         #[cfg(windows)]
         {
             let (tx, rx) = std::sync::mpsc::channel();
-            let shutdown = win::start(tx, Box::new(wake))?;
+            let shutdown = win::start(tx, wake)?;
             Some(Self {
                 rx,
                 _shutdown: Some(shutdown),
@@ -84,15 +63,10 @@ impl MonitorWatcher {
     }
 }
 
-/// Keep a profile's monitor selection on the same physical display after a
-/// hotplug or a resolution change changed the order of the list.
-pub fn remap_index(old: &[MonitorInfo], new: &[MonitorInfo], index: usize) -> usize {
-    if new.is_empty() {
-        return 0;
+impl cdo_platform::MonitorWatcher for MonitorWatcher {
+    fn changed(&self) -> bool {
+        MonitorWatcher::changed(self)
     }
-    old.get(index)
-        .and_then(|monitor| new.iter().position(|candidate| candidate.id == monitor.id))
-        .unwrap_or_else(|| index.min(new.len() - 1))
 }
 
 #[cfg(windows)]
@@ -138,7 +112,7 @@ mod win {
 
     struct WatcherContext {
         tx: Sender<()>,
-        wake: Box<dyn Fn() + Send>,
+        wake: Box<dyn Fn() + Send + Sync>,
     }
 
     thread_local! {
@@ -163,7 +137,7 @@ mod win {
         }
     }
 
-    pub fn start(tx: Sender<()>, wake: Box<dyn Fn() + Send>) -> Option<Shutdown> {
+    pub fn start(tx: Sender<()>, wake: Box<dyn Fn() + Send + Sync>) -> Option<Shutdown> {
         let (ready_tx, ready_rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("cdo-monitor-events".to_owned())
@@ -181,7 +155,7 @@ mod win {
 
     fn run_message_loop(
         tx: Sender<()>,
-        wake: Box<dyn Fn() + Send>,
+        wake: Box<dyn Fn() + Send + Sync>,
         ready_tx: Sender<Option<usize>>,
     ) {
         let class_name = format!("CDO_MonitorWatcher-{}", std::process::id());
@@ -500,18 +474,6 @@ mod tests {
     fn label_includes_resolution_and_refresh() {
         let info = monitor("\\\\.\\DISPLAY1", 0, true);
         assert_eq!(info.label(), "\\\\.\\DISPLAY1 (1920×1080 · 60 Hz)");
-    }
-
-    #[test]
-    fn remap_uses_device_id_then_falls_back_to_index() {
-        let old = vec![monitor("a", 0, true), monitor("b", 1920, false)];
-        let new = vec![monitor("b", 0, true), monitor("a", 1920, false)];
-        assert_eq!(remap_index(&old, &new, 0), 1);
-        assert_eq!(remap_index(&old, &new, 1), 0);
-
-        let replacement = vec![monitor("c", 0, true)];
-        assert_eq!(remap_index(&old, &replacement, 1), 0);
-        assert_eq!(remap_index(&old, &[], 1), 0);
     }
 
     #[cfg(windows)]

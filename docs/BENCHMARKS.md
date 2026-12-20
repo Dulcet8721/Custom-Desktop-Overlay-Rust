@@ -21,7 +21,7 @@
 
 ## Методика
 
-- Отдельный бинарник: `src/bin/cdo-bench.rs`.
+- Отдельный бинарник: `crates/cdo-bench/src/main.rs`.
 - Запускается реальный UI (`OverlayApp`), а не синтетическая сцена.
 - Прогрев: 4 с. Измерение: 12 с. Интервал сэмплов: 200 мс (59–60 сэмплов).
 - CPU: `GetProcessTimes`, user+kernel, среднее и пик за окно, **% одного ядра**
@@ -36,7 +36,7 @@
   цифры. В основном приложении его нет.
 - Один прогон на конфигурацию. Пики CPU на idle включают редкие события
   окна/финальный repaint, поэтому смотреть прежде всего на среднее.
-- Запуск: `cargo build --release --bin cdo-bench`, затем
+- Запуск: `cargo build --release -p cdo-bench --bin cdo-bench`, затем
   `cdo-bench --backend <dx12|vulkan|gl|glow> --mode <idle|stress> --warmup 4 --measure 12`.
 
 ## Idle

@@ -1,0 +1,20 @@
+[package]
+name = "cdo-bench"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cdo-bench"
+path = "src/main.rs"
+
+[dependencies]
+cdo-core.workspace = true
+cdo-platform.workspace = true
+cdo-ui.workspace = true
+eframe.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cdo-platform-windows.workspace = true
+windows.workspace = true
+windows-sys.workspace = true

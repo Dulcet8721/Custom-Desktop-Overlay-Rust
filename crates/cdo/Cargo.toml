@@ -1,0 +1,16 @@
+[package]
+name = "cdo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "custom-desktop-overlay"
+path = "src/main.rs"
+
+[dependencies]
+cdo-app.workspace = true
+cdo-platform.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cdo-platform-windows.workspace = true

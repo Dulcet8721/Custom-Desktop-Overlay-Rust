@@ -1,3 +1,4 @@
+#![allow(unsafe_code)]
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,9 +58,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Interface, PCSTR, PCWSTR};
 
-use super::OverlayRequest;
-use crate::geometry::{self, RectI};
-use crate::images::OverlaySource;
+use cdo_core::geometry::{self, RectI};
+use cdo_core::media::OverlaySource;
+use cdo_platform::OverlayRequest;
 
 const WM_APP_REQUEST: u32 = WM_APP + 1;
 const TIMER_GIF_ID: usize = 2;
@@ -445,7 +446,7 @@ impl GpuOverlay {
         if needs_upload {
             self.image = None;
             self.stop_animation_timer();
-            let loaded = match crate::images::load_overlay_source(path) {
+            let loaded = match cdo_core::media::load_overlay_source(path) {
                 Ok(source) => source,
                 Err(error) => {
                     eprintln!("overlay: {}: {error}", path.display());

@@ -11,7 +11,7 @@ fallback-режимы (`hide_overlay`, `do_nothing`, `show_profile`). Требо
 
 ## Решение
 
-- **Событийный watcher** (`src/process_service.rs`): отдельный поток
+- **Событийный watcher** (`crates/cdo-platform-windows/src/process_service.rs`): отдельный поток
   `cdo-process` со скрытым top-level окном (`WS_POPUP`) и циклом сообщений.
   Один раз устанавливается `SetWinEventHook(EVENT_SYSTEM_FOREGROUND,
   EVENT_SYSTEM_FOREGROUND, None, Some(callback), 0, 0,
@@ -27,7 +27,7 @@ fallback-режимы (`hide_overlay`, `do_nothing`, `show_profile`). Требо
   авто-переключения. Стартового и периодического опроса нет: проверка идёт
   только по системному событию или по такому явному запросу; если в этот
   момент в фокусе собственное окно, запрос ничего не меняет.
-- **Чистые правила** (`src/profile_switch.rs`):
+- **Чистые правила** (`crates/cdo-core/src/profile_switch.rs`):
   `resolve_switch(auto_switch, focused_exe, active_profile_id, profiles,
   fallback_mode, fallback_profile_id)`. Совпадение с `process` (сравнение
   регистронезависимое, приоритет — первый профиль в списке) активирует
