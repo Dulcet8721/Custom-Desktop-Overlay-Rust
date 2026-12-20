@@ -288,22 +288,22 @@ impl SettingsUi {
             + (PROCESS_PICKER_VISIBLE_ROWS - 1) as f32 * PROCESS_PICKER_ROW_SPACING;
         let wheel_multiplier = (ROW_HEIGHT + PROCESS_PICKER_ROW_SPACING) / 40.0;
         // Center the modal between the tab and footer separators instead of
-        // the full 400x400 window (their midpoint is 4.5 px below window
-        // center), which gives equal spacing above and below the popup.
-        const MODAL_CENTER_OFFSET_Y: f32 = 4.5;
+        // the full 400x400 window; the anchor offset compensates for the
+        // asymmetric popup margin and gives equal 3 px gaps above and below.
+        const MODAL_CENTER_OFFSET_Y: f32 = 5.0;
         let modal_id = egui::Id::unique("process_picker_modal");
         let modal_area = egui::Modal::default_area(modal_id).anchor(
             egui::Align2::CENTER_CENTER,
             vec2(0.0, MODAL_CENTER_OFFSET_Y),
         );
-        // The bottom inset is one pixel smaller than the default 6 px popup
-        // margin so the button sits 6 px from the outer frame pixel, matching
-        // the 6 px section padding used elsewhere.
+        // One pixel less than the default 6 px vertical popup margin: with
+        // the 1 px frame stroke this leaves 6 px outer padding top and bottom
+        // (matching the 6 px section padding used elsewhere).
         let modal_frame =
             egui::Frame::popup(&ctx.style_of(ctx.theme())).inner_margin(egui::Margin {
                 left: 6,
                 right: 6,
-                top: 6,
+                top: 5,
                 bottom: 5,
             });
         let response = egui::Modal::new(modal_id)
