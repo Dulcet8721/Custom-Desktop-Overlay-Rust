@@ -28,13 +28,13 @@ pub struct ImageInfo {
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
-    /// Human-readable format name (`PNG`, `JPEG`, `GIF`, ...).
+    /// Human-readable format name (`PNG`, `JPEG`, `GIF`, `WebP`, ...).
     pub format: &'static str,
     /// File size in bytes.
     pub bytes: u64,
-    /// Filled in for animated GIFs once the preview decoder has read the
-    /// frames; `None` for static images and for GIFs that fall back to a
-    /// static preview because they exceed the preview limits.
+    /// Filled in for animated images once the preview decoder has read the
+    /// frames; `None` for static images and for animations that fall back to
+    /// a static preview because they exceed the preview limits.
     pub animation: Option<AnimationInfo>,
 }
 
@@ -94,7 +94,7 @@ pub struct DecodedPreview {
     pub rgba: Vec<u8>,
 }
 
-/// Error returned when probing or decoding an image or GIF.
+/// Error returned when probing or decoding an image or animation.
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
     /// The file does not exist.
@@ -126,8 +126,10 @@ pub enum MediaError {
     /// The image format is not recognized.
     #[error("unknown image format")]
     UnknownFormat,
-    /// The image format is not PNG, JPEG or GIF.
-    #[error("unsupported image format: {0} (only PNG, JPEG and GIF are supported)")]
+    /// The image format is not a supported still or animated image format.
+    #[error(
+        "unsupported image format: {0} (only PNG, JPEG, GIF, WebP, BMP, TIFF and ICO are supported)"
+    )]
     UnsupportedFormat(String),
     /// Image dimensions could not be read from the header.
     #[error("cannot read image dimensions: {0}")]
@@ -163,28 +165,28 @@ pub enum MediaError {
         /// Limit in megapixels.
         limit: u64,
     },
-    /// The GIF container could not be decoded.
-    #[error("cannot decode GIF: {0}")]
-    GifDecode(String),
-    /// A GIF frame could not be decoded.
-    #[error("cannot decode GIF frames: {0}")]
-    GifFrameDecode(String),
-    /// The GIF contains no frames.
-    #[error("GIF has no frames")]
-    GifNoFrames,
-    /// The GIF exceeds [`crate::gif::MAX_GIF_FRAMES`].
-    #[error("GIF has too many frames ({count}), limit is {limit}")]
-    GifTooManyFrames {
+    /// The animation container could not be decoded.
+    #[error("cannot decode animation: {0}")]
+    AnimationDecode(String),
+    /// An animation frame could not be decoded.
+    #[error("cannot decode animation frames: {0}")]
+    AnimationFrameDecode(String),
+    /// The animation contains no frames.
+    #[error("animation has no frames")]
+    AnimationNoFrames,
+    /// The animation exceeds [`crate::animation::MAX_ANIMATION_FRAMES`].
+    #[error("animation has too many frames ({count}), limit is {limit}")]
+    AnimationTooManyFrames {
         /// Number of frames in the file.
         count: usize,
         /// Maximum number of frames.
         limit: usize,
     },
-    /// The decoded GIF exceeds [`crate::gif::MAX_GIF_TOTAL_PIXELS`].
+    /// The decoded animation exceeds [`crate::animation::MAX_ANIMATION_TOTAL_PIXELS`].
     #[error(
-        "animated GIF is too large ({frames} frames of {width}×{height}), limit is {limit} megapixels total"
+        "animated image is too large ({frames} frames of {width}×{height}), limit is {limit} megapixels total"
     )]
-    GifTooLarge {
+    AnimationTooLarge {
         /// Number of frames in the file.
         frames: usize,
         /// Canvas width in pixels.
@@ -194,9 +196,9 @@ pub enum MediaError {
         /// Limit in megapixels.
         limit: u64,
     },
-    /// GIF frames have different canvas dimensions.
-    #[error("GIF frames have inconsistent dimensions")]
-    GifInconsistentDimensions,
+    /// Animation frames have different canvas dimensions.
+    #[error("animation frames have inconsistent dimensions")]
+    AnimationInconsistentDimensions,
 }
 
 /// Convert an I/O error to a short, human-readable media error.
@@ -321,24 +323,27 @@ pub fn decode_full(path: &Path) -> Result<image::RgbaImage, MediaError> {
 }
 
 /// Image ready for the overlay backend: either one static RGBA frame or an
-/// animated GIF with pre-decoded frames and per-frame delays.
+/// animated image with pre-decoded frames and per-frame delays.
 pub enum OverlaySource {
     /// Single static RGBA frame.
     Static(image::RgbaImage),
-    /// Pre-decoded animated GIF frames.
-    Animated(crate::gif::DecodedGif),
+    /// Pre-decoded animated GIF/WebP frames.
+    Animated(crate::animation::DecodedAnimation),
 }
 
-/// Decode `path` for the overlay. GIFs with more than one frame are returned
-/// as an animation; static GIFs and other formats as one RGBA image.
+/// Decode `path` for the overlay. Animated GIF/WebP images with more than one
+/// frame are returned as an animation; static images as one RGBA image.
 pub fn load_overlay_source(path: &Path) -> Result<OverlaySource, MediaError> {
-    if crate::gif::looks_like_gif(path) {
-        let gif = crate::gif::decode_gif(path)?;
-        if gif.is_animated() {
-            return Ok(OverlaySource::Animated(gif));
+    if crate::animation::looks_like_animation(path) {
+        let animation = crate::animation::decode_animation(path)?;
+        if animation.is_animated() {
+            return Ok(OverlaySource::Animated(animation));
         }
-        let mut gif = gif;
-        let frame = gif.frames.pop().ok_or(MediaError::GifNoFrames)?;
+        let mut animation = animation;
+        let frame = animation
+            .frames
+            .pop()
+            .ok_or(MediaError::AnimationNoFrames)?;
         return Ok(OverlaySource::Static(frame.rgba));
     }
     decode_full(path).map(OverlaySource::Static)
@@ -379,12 +384,18 @@ pub fn human_size(bytes: u64) -> String {
 
 fn validate_format(format: ImageFormat) -> Result<(), MediaError> {
     match format {
-        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif => Ok(()),
+        ImageFormat::Png
+        | ImageFormat::Jpeg
+        | ImageFormat::Gif
+        | ImageFormat::WebP
+        | ImageFormat::Bmp
+        | ImageFormat::Tiff
+        | ImageFormat::Ico => Ok(()),
         other => Err(MediaError::UnsupportedFormat(format_name(other).to_owned())),
     }
 }
 
-fn validate_dimensions(width: u32, height: u32) -> Result<(), MediaError> {
+pub(crate) fn validate_dimensions(width: u32, height: u32) -> Result<(), MediaError> {
     if width == 0 || height == 0 {
         return Err(MediaError::ZeroSize);
     }
@@ -407,7 +418,7 @@ fn validate_dimensions(width: u32, height: u32) -> Result<(), MediaError> {
     Ok(())
 }
 
-fn format_name(format: ImageFormat) -> &'static str {
+pub(crate) fn format_name(format: ImageFormat) -> &'static str {
     match format {
         ImageFormat::Png => "PNG",
         ImageFormat::Jpeg => "JPEG",

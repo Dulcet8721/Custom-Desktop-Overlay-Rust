@@ -169,7 +169,7 @@ pub struct GeneralConfig {
     pub fallback_profile: Option<ProfileId>,
     /// Master switch for previews in the profile list and Profile Settings.
     pub previews: bool,
-    /// Animate GIF previews in Profile Settings (child of `previews`).
+    /// Animate GIF and WebP previews in Profile Settings (child of `previews`).
     pub animate_gif_previews: bool,
 }
 

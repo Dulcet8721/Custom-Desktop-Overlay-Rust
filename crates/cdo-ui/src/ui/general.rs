@@ -44,7 +44,7 @@ impl SettingsUi {
                         ui.add_enabled_ui(self.previews_enabled, |ui| {
                             ui.checkbox(
                                 &mut self.animate_gif_previews,
-                                "Animate GIF previews in Profile Settings",
+                                "Animate GIF/WebP previews in Profile Settings",
                             );
                         });
                     });

@@ -47,7 +47,12 @@ pub fn choose_image_file() -> Option<PathBuf> {
     {
         rfd::FileDialog::new()
             .set_title("Choose overlay image")
-            .add_filter("Images (PNG, JPEG, GIF)", &["png", "jpg", "jpeg", "gif"])
+            .add_filter(
+                "Images (PNG, JPEG, GIF, WebP, BMP, TIFF, ICO)",
+                &[
+                    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico",
+                ],
+            )
             .pick_file()
     }
 

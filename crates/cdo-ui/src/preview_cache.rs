@@ -1,6 +1,6 @@
 //! egui preview cache: background decoding, LRU eviction and GIF preview
 //! playback. Owned by the UI thread and backed by portable codecs from
-//! `cdo_core::media` / `cdo_core::gif`.
+//! `cdo_core::media` / `cdo_core::animation`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use cdo_core::gif;
+use cdo_core::animation;
 use cdo_core::media::{self, AnimationInfo, DecodedPreview, ImageInfo};
 use eframe::egui;
 
@@ -41,7 +41,7 @@ struct DecodeJob {
 
 struct PreviewPayload {
     preview: DecodedPreview,
-    animation: Option<gif::GifPreviewData>,
+    animation: Option<animation::AnimationPreviewData>,
 }
 
 struct DecodeResult {
@@ -72,8 +72,8 @@ fn decode_preview_payload(
     want_animation: bool,
 ) -> Result<PreviewPayload, media::MediaError> {
     let preview = media::decode_preview(path)?;
-    let animation = if want_animation && gif::looks_like_gif(path) {
-        gif::decode_gif_preview(path, gif::PREVIEW_MAX_SIDE)
+    let animation = if want_animation && animation::looks_like_animation(path) {
+        animation::decode_animation_preview(path, animation::PREVIEW_MAX_SIDE)
             .ok()
             .flatten()
     } else {
