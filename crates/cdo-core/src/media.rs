@@ -48,23 +48,35 @@ pub struct AnimationInfo {
 }
 
 impl ImageInfo {
-    /// Single-line metadata summary shown in the UI.
-    pub fn metadata_label(&self) -> String {
-        let mut label = format!(
+    /// Dimensions, format and file size.
+    pub fn static_label(&self) -> String {
+        format!(
             "{}×{} · {} · {}",
             self.width,
             self.height,
             self.format,
             human_size(self.bytes)
-        );
-        if let Some(animation) = self.animation {
-            let seconds = animation.duration_ms as f64 / 1000.0;
-            let fps = if animation.duration_ms > 0 {
-                f64::from(animation.frames) * 1000.0 / animation.duration_ms as f64
-            } else {
-                0.0
-            };
-            label.push_str(&format!(" · {seconds:.1} s · {fps:.1} fps"));
+        )
+    }
+
+    /// Animation duration and average frame rate, if the image is animated.
+    pub fn animation_label(&self) -> Option<String> {
+        let animation = self.animation?;
+        let seconds = animation.duration_ms as f64 / 1000.0;
+        let fps = if animation.duration_ms > 0 {
+            f64::from(animation.frames) * 1000.0 / animation.duration_ms as f64
+        } else {
+            0.0
+        };
+        Some(format!("{seconds:.1} s · {fps:.1} fps"))
+    }
+
+    /// Single-line metadata summary shown in the UI.
+    pub fn metadata_label(&self) -> String {
+        let mut label = self.static_label();
+        if let Some(animation) = self.animation_label() {
+            label.push_str(" · ");
+            label.push_str(&animation);
         }
         label
     }

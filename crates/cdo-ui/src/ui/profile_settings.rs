@@ -9,6 +9,24 @@ use super::util::*;
 use super::widgets::*;
 use super::*;
 
+fn image_info_row(ui: &mut egui::Ui, text: &str, size: f32, color: Color32) {
+    let font = FontId::proportional(size);
+    let truncated = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, color)
+        .size()
+        .x
+        > ui.available_width();
+    let response = ui.add(
+        egui::Label::new(RichText::new(text).size(size).color(color))
+            .truncate()
+            .show_tooltip_when_elided(false),
+    );
+    if truncated {
+        with_wrapped_tooltip(response, &[text]);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn image_preview(
     ui: &mut egui::Ui,
@@ -155,10 +173,33 @@ impl SettingsUi {
             .filter(|(profile_id, _)| *profile_id == profile.id)
             .map(|(_, message)| message.clone());
         let image_error = image_notice.as_deref().or(preview_error.as_deref());
+        let info = preview.as_ref().map(PreviewEntry::info);
         let image_text = if profile.image.is_some() {
             image_display_name(profile.image.as_deref())
         } else {
             "No image selected".to_owned()
+        };
+        // Fixed three-line Image Info block: name, static metadata, and
+        // animation data (or placeholders), so the card height never jumps
+        // while previews load or change.
+        let meta_text = if let Some(error) = image_error {
+            error.to_owned()
+        } else if let Some(info) = info {
+            info.static_label()
+        } else if preview_pending {
+            "Loading…".to_owned()
+        } else if profile.image.is_some() && !previews_enabled {
+            "Previews disabled".to_owned()
+        } else {
+            "No metadata".to_owned()
+        };
+        let data_text = if let Some(info) = info {
+            info.animation_label()
+                .unwrap_or_else(|| "Static image".to_owned())
+        } else if preview_pending {
+            "Loading…".to_owned()
+        } else {
+            "No image data".to_owned()
         };
         let mut choose_image_clicked = false;
         let mut choose_process_clicked = false;
@@ -200,65 +241,17 @@ impl SettingsUi {
                         }
                     });
 
-                    ui.add_space(0.0);
-
-                    section(ui, "Image Info", |ui| {
-                        let name_color = if profile.image.is_some() {
-                            ui.visuals().text_color()
-                        } else {
-                            GRAY
-                        };
-                        let name_font = FontId::proportional(12.0);
-                        let name_truncated = ui
-                            .painter()
-                            .layout_no_wrap(image_text.clone(), name_font, name_color)
-                            .size()
-                            .x
-                            > ui.available_width();
-                        let name_response = ui.add(
-                            egui::Label::new(
-                                RichText::new(&image_text).size(12.0).color(name_color),
-                            )
-                            .truncate()
-                            .show_tooltip_when_elided(false),
-                        );
-                        if profile.image.is_some() && name_truncated {
-                            with_wrapped_tooltip(name_response, &[&image_text]);
-                        }
-
-                        let (data_text, data_color) = if let Some(error) = image_error {
-                            (error.to_owned(), ui.visuals().error_fg_color)
-                        } else if let Some(info) = preview.as_ref().map(PreviewEntry::info) {
-                            (info.metadata_label(), GRAY)
-                        } else if preview_pending {
-                            ("Loading…".to_owned(), GRAY)
-                        } else {
-                            (String::new(), GRAY)
-                        };
-                        if !data_text.is_empty() {
-                            let data_font = FontId::proportional(10.5);
-                            let data_truncated = ui
-                                .painter()
-                                .layout_no_wrap(data_text.clone(), data_font, data_color)
-                                .size()
-                                .x
-                                > ui.available_width();
-                            let response = ui.add(
-                                egui::Label::new(
-                                    RichText::new(&data_text).size(10.5).color(data_color),
-                                )
-                                .truncate()
-                                .show_tooltip_when_elided(false),
-                            );
-                            if image_error.is_some() && data_truncated {
-                                with_wrapped_tooltip(response, &[&data_text]);
-                            }
-                        }
-                    });
-
-                    ui.add_space(0.0);
-
                     const BLOCK_HEIGHT: f32 = 222.0;
+                    // Fixed Image Info body height (title plus three
+                    // single-line rows) and the 6 px gap between the two
+                    // right-column cards. Subtracting both plus the 14 px card
+                    // chrome from BLOCK_HEIGHT keeps the Process binding card's
+                    // bottom aligned with Image preview.
+                    const IMAGE_INFO_CONTENT_HEIGHT: f32 = 67.0;
+                    const COLUMN_CARD_GAP: f32 = 6.0;
+                    const SECTION_CHROME: f32 = 14.0;
+                    const PROCESS_BINDING_CONTENT_HEIGHT: f32 =
+                        BLOCK_HEIGHT - IMAGE_INFO_CONTENT_HEIGHT - COLUMN_CARD_GAP - SECTION_CHROME;
                     let previous_item_spacing_y = ui.spacing().item_spacing.y;
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.columns(2, |columns| {
@@ -290,75 +283,103 @@ impl SettingsUi {
                                 .clicked();
                         });
 
-                        section_inline(&mut columns[1], "Process binding", BLOCK_HEIGHT, |ui| {
-                            let bound = profile
-                                .process
-                                .clone()
-                                .unwrap_or_else(|| "Not bound".to_owned());
-                            let bound_truncated = ui
-                                .painter()
-                                .layout_no_wrap(
-                                    bound.clone(),
-                                    FontId::proportional(11.5),
-                                    ui.visuals().text_color(),
-                                )
-                                .size()
-                                .x
-                                > ui.available_width();
-                            let bound_response = ui.add(
-                                egui::Label::new(RichText::new(&bound).size(11.5))
-                                    .truncate()
-                                    .show_tooltip_when_elided(false),
-                            );
-                            if bound_truncated {
-                                with_wrapped_tooltip(bound_response, &[&bound]);
-                            }
+                        let name_color = if profile.image.is_some() {
+                            columns[1].visuals().text_color()
+                        } else {
+                            GRAY
+                        };
+                        let meta_color = if image_error.is_some() {
+                            columns[1].visuals().error_fg_color
+                        } else {
+                            GRAY
+                        };
+                        section_inline(
+                            &mut columns[1],
+                            "Image Info",
+                            IMAGE_INFO_CONTENT_HEIGHT,
+                            |ui| {
+                                image_info_row(ui, &image_text, 12.0, name_color);
+                                image_info_row(ui, &meta_text, 10.5, meta_color);
+                                image_info_row(ui, &data_text, 10.5, GRAY);
+                            },
+                        );
+                        columns[1].add_space(COLUMN_CARD_GAP);
 
-                            let error_height = if binding_error.is_some() { 15.0 } else { 0.0 };
-                            let buttons_height =
-                                3.0 * 22.0 + 2.0 * ui.spacing().item_spacing.y + error_height;
-                            let remaining = (ui.available_height() - buttons_height - 4.0).max(0.0);
-                            ui.add_space(remaining);
-                            if let Some(error) = binding_error.as_deref() {
-                                ui.label(
-                                    RichText::new(shorten_text(error, 34))
-                                        .size(10.5)
-                                        .color(ui.visuals().error_fg_color),
+                        section_inline(
+                            &mut columns[1],
+                            "Process binding",
+                            PROCESS_BINDING_CONTENT_HEIGHT,
+                            |ui| {
+                                let bound = profile
+                                    .process
+                                    .clone()
+                                    .unwrap_or_else(|| "Not bound".to_owned());
+                                let bound_truncated = ui
+                                    .painter()
+                                    .layout_no_wrap(
+                                        bound.clone(),
+                                        FontId::proportional(11.5),
+                                        ui.visuals().text_color(),
+                                    )
+                                    .size()
+                                    .x
+                                    > ui.available_width();
+                                let bound_response = ui.add(
+                                    egui::Label::new(RichText::new(&bound).size(11.5))
+                                        .truncate()
+                                        .show_tooltip_when_elided(false),
                                 );
-                            }
-                            ui.add_enabled_ui(auto_switch_profiles, |ui| {
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 22.0],
-                                        egui::Button::new("Choose running process..."),
-                                    )
-                                    .clicked()
-                                {
-                                    choose_process_clicked = true;
+                                if bound_truncated {
+                                    with_wrapped_tooltip(bound_response, &[&bound]);
                                 }
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 22.0],
-                                        egui::Button::new("Browse .exe..."),
-                                    )
-                                    .clicked()
-                                {
-                                    browse_exe_clicked = true;
+
+                                let error_height = if binding_error.is_some() { 15.0 } else { 0.0 };
+                                let buttons_height =
+                                    3.0 * 22.0 + 2.0 * ui.spacing().item_spacing.y + error_height;
+                                let remaining =
+                                    (ui.available_height() - buttons_height - 4.0).max(0.0);
+                                ui.add_space(remaining);
+                                if let Some(error) = binding_error.as_deref() {
+                                    ui.label(
+                                        RichText::new(shorten_text(error, 34))
+                                            .size(10.5)
+                                            .color(ui.visuals().error_fg_color),
+                                    );
                                 }
-                                let clear_clicked = ui
-                                    .add_enabled_ui(profile.process.is_some(), |ui| {
-                                        ui.add_sized(
+                                ui.add_enabled_ui(auto_switch_profiles, |ui| {
+                                    if ui
+                                        .add_sized(
                                             [ui.available_width(), 22.0],
-                                            egui::Button::new("Clear binding"),
+                                            egui::Button::new("Choose running process..."),
                                         )
                                         .clicked()
-                                    })
-                                    .inner;
-                                if clear_clicked {
-                                    profile.process = None;
-                                }
-                            });
-                        });
+                                    {
+                                        choose_process_clicked = true;
+                                    }
+                                    if ui
+                                        .add_sized(
+                                            [ui.available_width(), 22.0],
+                                            egui::Button::new("Browse .exe..."),
+                                        )
+                                        .clicked()
+                                    {
+                                        browse_exe_clicked = true;
+                                    }
+                                    let clear_clicked = ui
+                                        .add_enabled_ui(profile.process.is_some(), |ui| {
+                                            ui.add_sized(
+                                                [ui.available_width(), 22.0],
+                                                egui::Button::new("Clear binding"),
+                                            )
+                                            .clicked()
+                                        })
+                                        .inner;
+                                    if clear_clicked {
+                                        profile.process = None;
+                                    }
+                                });
+                            },
+                        );
                     });
                     ui.spacing_mut().item_spacing.y = previous_item_spacing_y;
                     ui.add_space(6.0);
