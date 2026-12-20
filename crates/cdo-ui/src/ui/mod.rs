@@ -51,9 +51,6 @@ const HOTKEY_LIST_PADDING: f32 = 6.0;
 const HOTKEY_CARD_BOTTOM_PADDING: f32 = 6.0;
 /// Vertical gap between hotkey cards, matching section spacing elsewhere.
 const HOTKEY_CARD_GAP: f32 = 6.0;
-/// Extra line under a hotkey row that has an error/conflict note.
-const HOTKEY_ERROR_HEIGHT: f32 = 18.0;
-const HOTKEY_ERROR_FONT_SIZE: f32 = 12.0;
 const SCROLL_BAR_EDGE_INSET: f32 = 6.0;
 /// Drag-and-drop payload: the stable ID of the profile being dragged. The
 /// preview slot is derived from the pointer position every frame, so the
@@ -776,34 +773,43 @@ impl SettingsUi {
         });
     }
 
-    /// Current error for the selected profile, shown in the footer on any
-    /// tab so narrow cards never have to truncate it.
+    /// Current error for the selected profile or hotkeys, shown in the footer
+    /// on any tab so narrow cards never have to truncate it.
     fn footer_error(&self) -> Option<String> {
-        let profile = self
+        let hotkey_error = self.hotkey_error_message();
+        if self.tab == Tab::Hotkeys && hotkey_error.is_some() {
+            return hotkey_error;
+        }
+        if let Some(profile) = self
             .selected_profile_index()
-            .and_then(|index| self.profiles.get(index))?;
-        let profile_id = profile.id;
-        if let Some((id, message)) = &self.image_notice
-            && *id == profile_id
+            .and_then(|index| self.profiles.get(index))
         {
-            return Some(message.clone());
+            let profile_id = profile.id;
+            if let Some((id, message)) = &self.image_notice
+                && *id == profile_id
+            {
+                return Some(message.clone());
+            }
+            if self.previews_enabled
+                && let Some(path) = self.resolve_image_path(profile)
+                && let Some(error) = self.previews.error(&path)
+            {
+                return Some(error);
+            }
+            if let Some((id, message)) = &self.process_binding_error
+                && *id == profile_id
+            {
+                return Some(message.clone());
+            }
+            if let Some(owner) = profile
+                .process
+                .as_deref()
+                .and_then(|process| self.process_owner_except(process, profile_id))
+            {
+                return Some(format!("Already bound to {owner}"));
+            }
         }
-        if self.previews_enabled
-            && let Some(path) = self.resolve_image_path(profile)
-            && let Some(error) = self.previews.error(&path)
-        {
-            return Some(error);
-        }
-        if let Some((id, message)) = &self.process_binding_error
-            && *id == profile_id
-        {
-            return Some(message.clone());
-        }
-        profile
-            .process
-            .as_deref()
-            .and_then(|process| self.process_owner_except(process, profile_id))
-            .map(|owner| format!("Already bound to {owner}"))
+        hotkey_error
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {

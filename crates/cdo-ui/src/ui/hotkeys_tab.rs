@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use eframe::egui;
-use egui::{Align, FontId, Layout, Margin, Rect, RichText, Sense, Stroke, pos2, vec2};
+use egui::{Align, FontId, Layout, Margin, Rect, RichText, Stroke, vec2};
 
 use cdo_core::hotkeys;
 use cdo_platform::HotkeyBinding;
@@ -196,8 +196,8 @@ pub(super) fn take_capture_input(
     outcome
 }
 
-/// Inline error under a hotkey row: invalid/conflicting stored shortcut or
-/// the OS registration error for this row's action.
+/// Validation/registration error text for a hotkey row (shown in the footer
+/// together with the action label).
 pub(super) fn hotkey_row_error(
     row: &hotkeys::ResolvedHotkey,
     action_id: Option<i32>,
@@ -295,35 +295,10 @@ pub(super) fn hotkey_message_row(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-/// Inline hotkey error sits on a compact extra line right under its row;
-/// too long text is ellipsized with the full message in a wrapped tooltip.
-pub(super) fn hotkey_note_row(ui: &mut egui::Ui, note: &str) {
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), HOTKEY_ERROR_HEIGHT),
-        Sense::hover(),
-    );
-    let font = FontId::proportional(HOTKEY_ERROR_FONT_SIZE);
-    let color = ui.visuals().error_fg_color;
-    let text_left = rect.left() + 24.0;
-    let max_width = (rect.right() - text_left).max(0.0);
-    let (text, truncated) = ellipsize(ui.painter(), note, font.clone(), color, max_width);
-    ui.painter().text(
-        pos2(text_left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &text,
-        font,
-        color,
-    );
-    if truncated {
-        with_wrapped_tooltip(response, &[note]);
-    }
-}
-
 pub(super) fn hotkey_row(
     ui: &mut egui::Ui,
     hotkey: &mut Hotkey,
     capturing: bool,
-    note: Option<&str>,
     enable_conflict: Option<&str>,
 ) -> HotkeyRowResponse {
     let mut response = HotkeyRowResponse::default();
@@ -394,9 +369,6 @@ pub(super) fn hotkey_row(
             }
         });
     });
-    if let Some(note) = note {
-        hotkey_note_row(ui, note);
-    }
     response
 }
 
@@ -475,6 +447,86 @@ impl SettingsUi {
 
     /// Resolve every hotkey row (global rows first, then profile rows) against
     /// the others: canonical shortcut, invalid flag and conflict owner.
+    /// Current hotkey assignment/validation/registration error, shown in the
+    /// footer on every page (with priority on the Hotkeys tab).
+    pub(super) fn hotkey_error_message(&self) -> Option<String> {
+        if let Some(slot) = self.hotkey_capture
+            && let Some(error) = self.hotkey_capture_error.as_deref()
+        {
+            return Some(format!("{}: {error}", self.hotkey_slot_label(slot)));
+        }
+        if let Some(slot) = self.hotkey_reset_error
+            && let HotkeySlot::Global(index) = slot
+            && let Some(hotkey) = self.global_hotkeys.get(index)
+            && let Some(canonical) = hotkeys::normalize(&hotkey.default_key)
+            && let Some(owner) = self.hotkey_owner_of(slot, &canonical)
+        {
+            return Some(format!(
+                "{}: Already used by {owner}",
+                self.hotkey_slot_label(slot)
+            ));
+        }
+        if let Some(slot) = self.hotkey_enable_error
+            && let Some(hotkey) = match slot {
+                HotkeySlot::Global(index) => self.global_hotkeys.get(index),
+                HotkeySlot::Profile(index) => self.profile_hotkeys.get(index),
+            }
+            && !hotkey.enabled
+            && let Some(canonical) = hotkeys::normalize(&hotkey.key)
+            && let Some(owner) = self.hotkey_owner_of(slot, &canonical)
+        {
+            return Some(format!(
+                "{}: Already used by {owner}",
+                self.hotkey_slot_label(slot)
+            ));
+        }
+
+        let resolved = self.resolved_hotkeys();
+        let global_count = self.global_hotkeys.len();
+        let row_labels: Vec<String> = self
+            .global_hotkeys
+            .iter()
+            .map(|hotkey| hotkey.label.clone())
+            .chain(
+                self.profiles
+                    .iter()
+                    .map(|name| format!("Show {}", name.name)),
+            )
+            .collect();
+        let mut messages: Vec<String> = Vec::new();
+        for (index, row) in resolved.iter().enumerate() {
+            let action_id = if index < global_count {
+                self.global_hotkeys
+                    .get(index)
+                    .and_then(|hotkey| global_hotkey_action_id(&hotkey.id))
+            } else {
+                i32::try_from(index - global_count)
+                    .ok()
+                    .and_then(|offset| PROFILE_HOTKEY_ACTION_BASE.checked_add(offset))
+            };
+            if let Some(error) = hotkey_row_error(
+                row,
+                action_id,
+                &row_labels,
+                &self.hotkey_registration_errors,
+            ) {
+                let label = row_labels
+                    .get(index)
+                    .map(String::as_str)
+                    .unwrap_or("Hotkey");
+                let message = format!("{label}: {error}");
+                if !messages.contains(&message) {
+                    messages.push(message);
+                }
+            }
+        }
+        if messages.is_empty() {
+            None
+        } else {
+            Some(messages.join("; "))
+        }
+    }
+
     pub(super) fn resolved_hotkeys(&self) -> Vec<hotkeys::ResolvedHotkey> {
         let mut rows: Vec<(&str, bool)> = self
             .global_hotkeys
@@ -609,58 +661,45 @@ impl SettingsUi {
             .iter()
             .map(|profile| profile.name.clone())
             .collect();
-        let resolved = self.resolved_hotkeys();
-        let global_count = self.global_hotkeys.len();
-        let row_labels: Vec<String> = self
-            .global_hotkeys
-            .iter()
-            .map(|hotkey| hotkey.label.clone())
-            .chain(profile_names.iter().map(|name| format!("Show {name}")))
-            .collect();
         let capture = self.hotkey_capture;
-        let capture_error = self.hotkey_capture_error.clone();
-        let registration_errors = self.hotkey_registration_errors.clone();
 
         // A refused Reset warning stays while the default shortcut is still
         // owned by another row and disappears automatically once it is free.
         let reset_error_slot = self.hotkey_reset_error;
-        let reset_error_note = reset_error_slot.and_then(|slot| {
-            let default_key = match slot {
-                HotkeySlot::Global(index) => self.global_hotkeys.get(index)?.default_key.as_str(),
-                HotkeySlot::Profile(_) => return None,
+        let reset_error_valid = reset_error_slot.is_some_and(|slot| {
+            let HotkeySlot::Global(index) = slot else {
+                return false;
             };
-            let canonical = hotkeys::normalize(default_key)?;
-            let owner = self.hotkey_owner_of(slot, &canonical)?;
-            Some(format!("Already used by {owner}"))
+            self.global_hotkeys
+                .get(index)
+                .and_then(|hotkey| hotkeys::normalize(&hotkey.default_key))
+                .and_then(|canonical| self.hotkey_owner_of(slot, &canonical))
+                .is_some()
         });
-        let reset_error_slot = if reset_error_note.is_some() {
-            reset_error_slot
-        } else {
+        if reset_error_slot.is_some() && !reset_error_valid {
             self.hotkey_reset_error = None;
-            None
-        };
+        }
 
         // A refused checkbox enable warning, kept while the row stays disabled
         // and its shortcut is still registered by another enabled row.
         let enable_error_slot = self.hotkey_enable_error;
-        let enable_error_note = enable_error_slot.and_then(|slot| {
-            let hotkey = match slot {
+        let enable_error_valid = enable_error_slot.is_some_and(|slot| {
+            let Some(hotkey) = (match slot {
                 HotkeySlot::Global(index) => self.global_hotkeys.get(index),
                 HotkeySlot::Profile(index) => self.profile_hotkeys.get(index),
-            }?;
+            }) else {
+                return false;
+            };
             if hotkey.enabled {
-                return None;
+                return false;
             }
-            let canonical = hotkeys::normalize(&hotkey.key)?;
-            let owner = self.hotkey_owner_of(slot, &canonical)?;
-            Some(format!("Already used by {owner}"))
+            hotkeys::normalize(&hotkey.key)
+                .and_then(|canonical| self.hotkey_owner_of(slot, &canonical))
+                .is_some()
         });
-        let enable_error_slot = if enable_error_note.is_some() {
-            enable_error_slot
-        } else {
+        if enable_error_slot.is_some() && !enable_error_valid {
             self.hotkey_enable_error = None;
-            None
-        };
+        }
         let mut enable_conflicts: Vec<Option<String>> =
             Vec::with_capacity(self.global_hotkeys.len() + self.profile_hotkeys.len());
         for (index, hotkey) in self.global_hotkeys.iter().enumerate() {
@@ -696,27 +735,9 @@ impl SettingsUi {
                         for (index, hotkey) in self.global_hotkeys.iter_mut().enumerate() {
                             let slot = HotkeySlot::Global(index);
                             let capturing = capture == Some(slot);
-                            let action_id = global_hotkey_action_id(&hotkey.id);
-                            let note = if capturing {
-                                capture_error.clone()
-                            } else if reset_error_slot == Some(slot) {
-                                reset_error_note.clone()
-                            } else if enable_error_slot == Some(slot) {
-                                enable_error_note.clone()
-                            } else {
-                                resolved.get(index).and_then(|row| {
-                                    hotkey_row_error(
-                                        row,
-                                        action_id,
-                                        &row_labels,
-                                        &registration_errors,
-                                    )
-                                })
-                            };
                             let enable_conflict =
                                 enable_conflicts.get(index).and_then(|c| c.as_deref());
-                            let row =
-                                hotkey_row(ui, hotkey, capturing, note.as_deref(), enable_conflict);
+                            let row = hotkey_row(ui, hotkey, capturing, enable_conflict);
                             if let Some(rect) = row.key_rect {
                                 field_rects.push((slot, rect));
                             }
@@ -746,33 +767,10 @@ impl SettingsUi {
                                 hotkey.label = format!("Show {name}");
                                 let slot = HotkeySlot::Profile(index);
                                 let capturing = capture == Some(slot);
-                                let action_id = i32::try_from(index).ok().and_then(|offset| {
-                                    PROFILE_HOTKEY_ACTION_BASE.checked_add(offset)
-                                });
-                                let note = if capturing {
-                                    capture_error.clone()
-                                } else if enable_error_slot == Some(slot) {
-                                    enable_error_note.clone()
-                                } else {
-                                    resolved.get(global_count + index).and_then(|row| {
-                                        hotkey_row_error(
-                                            row,
-                                            action_id,
-                                            &row_labels,
-                                            &registration_errors,
-                                        )
-                                    })
-                                };
                                 let enable_conflict = enable_conflicts
-                                    .get(global_count + index)
+                                    .get(self.global_hotkeys.len() + index)
                                     .and_then(|c| c.as_deref());
-                                let row = hotkey_row(
-                                    ui,
-                                    hotkey,
-                                    capturing,
-                                    note.as_deref(),
-                                    enable_conflict,
-                                );
+                                let row = hotkey_row(ui, hotkey, capturing, enable_conflict);
                                 if let Some(rect) = row.key_rect {
                                     field_rects.push((slot, rect));
                                 }
