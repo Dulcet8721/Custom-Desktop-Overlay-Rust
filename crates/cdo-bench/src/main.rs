@@ -3,6 +3,8 @@
 // resources from Windows (CPU, working set/private bytes, GPU counters).
 #![cfg_attr(not(windows), allow(dead_code))]
 #![allow(unsafe_code)] // Documented benchmark-only exception (see CODE_RULES.md).
+#![warn(clippy::undocumented_unsafe_blocks)]
+#![warn(clippy::multiple_unsafe_ops_per_block)]
 
 #[cfg(windows)]
 mod metrics;

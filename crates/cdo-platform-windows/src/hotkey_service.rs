@@ -309,9 +309,12 @@ mod win {
                 } else {
                     let press = TASKBAR_WATCH.with(|watch| watch.press.take());
                     if let Some((x, y)) = press {
-                        // SAFETY: plain system metric queries.
-                        let (max_dx, max_dy) =
-                            unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+                        // SAFETY: GetSystemMetrics has no pointer preconditions and
+                        // reads the system-wide horizontal drag threshold.
+                        let max_dx = unsafe { GetSystemMetrics(SM_CXDRAG) };
+                        // SAFETY: GetSystemMetrics has no pointer preconditions and
+                        // reads the system-wide vertical drag threshold.
+                        let max_dy = unsafe { GetSystemMetrics(SM_CYDRAG) };
                         if (info.pt.x - x).abs() <= max_dx && (info.pt.y - y).abs() <= max_dy {
                             TASKBAR_WATCH.with(|watch| {
                                 let hwnd = watch.hwnd.get();
@@ -458,9 +461,14 @@ mod win {
                     }
                 }
                 _ => {
-                    // SAFETY: messages produced by the system for this thread.
+                    // SAFETY: `message` was read from this thread's queue, so
+                    // TranslateMessage may translate it in place.
                     unsafe {
                         let _ = TranslateMessage(&message);
+                    }
+                    // SAFETY: `message` belongs to this thread and is dispatched
+                    // to the window procedure that owns it.
+                    unsafe {
                         DispatchMessageW(&message);
                     }
                 }

@@ -5,9 +5,8 @@
 //! safe Rust types and traits.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
-// TODO(unsafe-audit): enable clippy::undocumented_unsafe_blocks and
-// clippy::multiple_unsafe_ops_per_block once the existing FFI wrappers are
-// split into one-operation blocks during the hardening pass.
+#![warn(clippy::undocumented_unsafe_blocks)]
+#![warn(clippy::multiple_unsafe_ops_per_block)]
 
 mod hotkey_service;
 mod monitors;

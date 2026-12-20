@@ -327,9 +327,13 @@ mod win {
             if result.0 <= 0 {
                 break;
             }
-            // SAFETY: messages are produced by Windows for this thread.
+            // SAFETY: `message` was read from this thread's queue.
             unsafe {
                 let _ = TranslateMessage(&message);
+            }
+            // SAFETY: `message` belongs to this thread's queue and is dispatched
+            // to the listener window procedure.
+            unsafe {
                 DispatchMessageW(&message);
             }
         }

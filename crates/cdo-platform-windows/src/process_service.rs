@@ -412,9 +412,13 @@ mod win {
             if result.0 <= 0 {
                 break;
             }
-            // SAFETY: messages are produced by Windows for this thread.
+            // SAFETY: `message` was read from this thread's queue.
             unsafe {
                 let _ = TranslateMessage(&message);
+            }
+            // SAFETY: `message` belongs to this thread's queue and is dispatched
+            // to its target window procedure.
+            unsafe {
                 DispatchMessageW(&message);
             }
         }
@@ -655,9 +659,13 @@ mod win {
             if result.0 <= 0 {
                 break;
             }
-            // SAFETY: messages are produced by Windows for this thread.
+            // SAFETY: `message` was read from this thread's queue.
             unsafe {
                 let _ = TranslateMessage(&message);
+            }
+            // SAFETY: `message` belongs to this thread's queue and is dispatched
+            // to its target window procedure.
+            unsafe {
                 DispatchMessageW(&message);
             }
         }
@@ -756,12 +764,15 @@ mod win {
             return None;
         }
         let result = icon_info_to_rgba(&info);
-        // SAFETY: GetIconInfo created both bitmaps for us; release them once.
-        unsafe {
-            if !info.hbmColor.0.is_null() {
+        if !info.hbmColor.0.is_null() {
+            // SAFETY: GetIconInfo created `hbmColor` for us; release it once.
+            unsafe {
                 let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
             }
-            if !info.hbmMask.0.is_null() {
+        }
+        if !info.hbmMask.0.is_null() {
+            // SAFETY: GetIconInfo created `hbmMask` for us; release it once.
+            unsafe {
                 let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
             }
         }

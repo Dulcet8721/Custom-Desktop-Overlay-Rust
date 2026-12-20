@@ -422,11 +422,14 @@ mod win {
                 None,
             )
         };
-        // SAFETY: menu is no longer needed after TrackPopupMenu returns.
+        // SAFETY: `menu` was created on this thread and is no longer needed
+        // after TrackPopupMenu returns.
         unsafe {
             let _ = DestroyMenu(menu);
-            // Classic tray-menu fix: post a no-op message so the menu closes
-            // correctly on the next click outside.
+        }
+        // SAFETY: `hwnd` is our listener window; posting WM_NULL is the classic
+        // tray-menu fix so the menu closes on the next outside click.
+        unsafe {
             let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         }
         let event = match command.0 as usize {
@@ -540,18 +543,26 @@ mod win {
             if result.0 <= 0 {
                 break;
             }
-            // SAFETY: messages are produced by Windows for this thread.
+            // SAFETY: `message` was read from this thread's queue.
             unsafe {
                 let _ = TranslateMessage(&message);
+            }
+            // SAFETY: `message` belongs to this thread's queue and is dispatched
+            // to the tray window procedure.
+            unsafe {
                 DispatchMessageW(&message);
             }
         }
 
         let state = TRAY_STATE.with(|cell| cell.borrow_mut().take());
         if let Some(state) = state {
-            // SAFETY: remove the icon and destroy the icon handle we created.
+            // SAFETY: `state.nid` describes the tray icon added for this window.
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &state.nid);
+            }
+            // SAFETY: the icon handle belongs to the tray state and is no
+            // longer used after the icon has been removed.
+            unsafe {
                 let _ = DestroyIcon(state.nid.hIcon);
             }
         }

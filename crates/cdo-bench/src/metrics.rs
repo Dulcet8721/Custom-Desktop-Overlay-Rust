@@ -134,17 +134,12 @@ fn process_cpu_100ns() -> u64 {
     let mut kernel = creation;
     let mut user = creation;
 
-    // SAFETY: GetCurrentProcess returns a valid pseudo-handle for the current
-    // process; all four FILETIME pointers point to initialized local storage.
-    let ok = unsafe {
-        GetProcessTimes(
-            GetCurrentProcess(),
-            &mut creation,
-            &mut exit,
-            &mut kernel,
-            &mut user,
-        )
-    };
+    // SAFETY: GetCurrentProcess has no preconditions and returns a pseudo-handle
+    // for the current process.
+    let process = unsafe { GetCurrentProcess() };
+    // SAFETY: `process` is a valid pseudo-handle; all four FILETIME pointers
+    // point to initialized local storage.
+    let ok = unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) };
     if ok == 0 {
         return 0;
     }
@@ -162,12 +157,15 @@ fn process_memory() -> (u64, u64) {
         ..Default::default()
     };
 
+    // SAFETY: GetCurrentProcess has no preconditions and returns a pseudo-handle
+    // for the current process.
+    let process = unsafe { GetCurrentProcess() };
     // SAFETY: The pseudo-handle is valid, the buffer is large enough for
     // PROCESS_MEMORY_COUNTERS_EX, and `cb` is set to its size. The cast is the
     // documented way to retrieve the extended structure via this API.
     let ok = unsafe {
         GetProcessMemoryInfo(
-            GetCurrentProcess(),
+            process,
             &mut counters as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
             counters.cb,
         )
@@ -321,8 +319,13 @@ fn sum_matching(counter: PDH_HCOUNTER, pid: u32) -> Option<f64> {
     let items = buffer.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
     let mut total = 0.0;
     for index in 0..count as usize {
-        // SAFETY: PDH reported `count` initialized items in `buffer`.
-        let item = unsafe { &*items.add(index) };
+        // SAFETY: PDH reported `count` initialized items in `buffer` and
+        // `index` is less than `count`.
+        let item_ptr = unsafe { items.add(index) };
+        // SAFETY: `item_ptr` points to an initialized item in `buffer`.
+        let item = unsafe { &*item_ptr };
+        // SAFETY: `item.szName` is null or points to a NUL-terminated UTF-16
+        // string owned by the PDH buffer for the duration of this loop.
         let Some(name) = (unsafe { pcwstr_to_string(item.szName) }) else {
             continue;
         };
@@ -351,8 +354,11 @@ unsafe fn pcwstr_to_string(ptr: windows_sys::core::PWSTR) -> Option<String> {
 
     let mut len = 0usize;
     while len < 4096 {
-        // SAFETY: The caller guarantees a null-terminated UTF-16 string.
-        if unsafe { *ptr.add(len) } == 0 {
+        // SAFETY: The caller guarantees a null-terminated UTF-16 string and
+        // `len` is within the 4096-unit scan bound.
+        let current = unsafe { ptr.add(len) };
+        // SAFETY: `current` points inside the caller-provided string.
+        if unsafe { *current } == 0 {
             break;
         }
         len += 1;

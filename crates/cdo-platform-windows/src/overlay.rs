@@ -320,10 +320,14 @@ impl GpuOverlay {
         let (vs_bytes, ps_bytes) = compile_shaders()?;
         let mut vs: Option<ID3D11VertexShader> = None;
         let mut ps: Option<ID3D11PixelShader> = None;
-        // SAFETY: the bytecode slices come from D3DCompile blobs that are still
-        // alive here; `None` class linkage is allowed.
+        // SAFETY: `vs_bytes` is compiled vertex bytecode alive for the call;
+        // `vs` is a valid out-pointer and class linkage may be `None`.
         unsafe {
             device.CreateVertexShader(&vs_bytes, None::<&ID3D11ClassLinkage>, Some(&mut vs))?;
+        }
+        // SAFETY: `ps_bytes` is compiled pixel bytecode alive for the call;
+        // `ps` is a valid out-pointer and class linkage may be `None`.
+        unsafe {
             device.CreatePixelShader(&ps_bytes, None::<&ID3D11ClassLinkage>, Some(&mut ps))?;
         }
         let vs = vs.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
@@ -364,28 +368,39 @@ impl GpuOverlay {
         let mut rasterizer: Option<ID3D11RasterizerState> = None;
         let mut sampler: Option<ID3D11SamplerState> = None;
         let mut constants: Option<ID3D11Buffer> = None;
-        // SAFETY: descriptors are fully initialized local values; out-pointers
-        // are valid locals and no initial data is required for these objects.
+        // SAFETY: `rasterizer_desc` is fully initialized; `rasterizer` is a
+        // valid out-pointer for the new COM state object.
         unsafe {
             device.CreateRasterizerState(&rasterizer_desc, Some(&mut rasterizer))?;
+        }
+        // SAFETY: `sampler_desc` is fully initialized; `sampler` is a valid
+        // out-pointer for the new COM state object.
+        unsafe {
             device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
+        }
+        // SAFETY: `buffer_desc` is fully initialized; no initial data is
+        // needed and `constants` is a valid out-pointer.
+        unsafe {
             device.CreateBuffer(&buffer_desc, None, Some(&mut constants))?;
         }
         let rasterizer = rasterizer.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         let sampler = sampler.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         let constants = constants.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
 
-        // SAFETY: standard DirectComposition setup for a window owned by this
-        // thread; all returned COM interfaces are owned by the struct.
-        let (dcomp, target, visual, factory) = unsafe {
-            let dxgi_device: IDXGIDevice = device.cast()?;
-            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
-            let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice3(&dxgi_device)?;
-            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
-            let visual_v2 = dcomp.CreateVisual()?;
-            let visual: IDCompositionVisual = visual_v2.cast()?;
-            (dcomp, target, visual, factory)
-        };
+        let dxgi_device: IDXGIDevice = device.cast()?;
+        // SAFETY: CreateDXGIFactory2 has no pointer preconditions and returns a
+        // new COM factory owned by the caller.
+        let factory: IDXGIFactory2 = unsafe { CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))? };
+        // SAFETY: `dxgi_device` is a valid DXGI device and the returned desktop
+        // device is a new COM interface owned by the caller.
+        let dcomp: IDCompositionDesktopDevice = unsafe { DCompositionCreateDevice3(&dxgi_device)? };
+        // SAFETY: `dcomp` is a valid composition device and `hwnd` is a window
+        // owned by this thread; the returned target is owned by the caller.
+        let target = unsafe { dcomp.CreateTargetForHwnd(hwnd, true)? };
+        // SAFETY: `dcomp` is a valid composition device; the returned visual is
+        // a new COM interface owned by the caller.
+        let visual_v2 = unsafe { dcomp.CreateVisual()? };
+        let visual: IDCompositionVisual = visual_v2.cast()?;
 
         Ok(Self {
             hwnd,
@@ -604,10 +619,14 @@ impl GpuOverlay {
             self.drawn = Some(draw_key);
         }
         if !self.shown {
-            // SAFETY: hwnd belongs to this thread; SW_SHOWNA shows the window
-            // without activating it and SWP_NOACTIVATE keeps focus elsewhere.
+            // SAFETY: `self.hwnd` belongs to this thread; SW_SHOWNA shows the
+            // window without activating it.
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNA);
+            }
+            // SAFETY: `self.hwnd` is a valid window on this thread; topmost with
+            // SWP_NOACTIVATE keeps focus elsewhere while showing the overlay.
+            unsafe {
                 let _ = SetWindowPos(
                     self.hwnd,
                     Some(HWND_TOPMOST),
@@ -813,24 +832,37 @@ impl GpuOverlay {
                     None::<&IDXGIOutput>,
                 )?
             };
-            // SAFETY: all COM interfaces are valid and owned by this struct;
-            // attaching the swap chain to the visual takes effect on Commit.
+            // SAFETY: `self.visual` is a valid COM visual owned by this struct.
             unsafe {
                 self.visual.SetContent(&swapchain)?;
+            }
+            // SAFETY: `self.target` and `self.visual` are valid COM interfaces
+            // owned by this struct.
+            unsafe {
                 self.target.SetRoot(&self.visual)?;
+            }
+            // SAFETY: `self.dcomp` is a valid composition device; Commit applies
+            // the pending visual changes on this thread.
+            unsafe {
                 self.dcomp.Commit()?;
             }
+            // SAFETY: `swapchain` is a valid 2-buffer flip swap chain; buffer 0
+            // is the back-buffer reference returned for rendering.
             let backbuffer: ID3D11Texture2D = unsafe { swapchain.GetBuffer(0) }?;
             self.rtv = Some(create_render_target(&self.device, &backbuffer)?);
             self.swapchain = Some(swapchain);
             self.target_size = (width, height);
             self.drawn = None;
         } else if self.target_size != (width, height) {
-            // SAFETY: unbind and flush all references to the old back buffer
-            // before resizing; bindings are restored on the next render call.
+            // SAFETY: unbind render targets on the valid device context so the
+            // old back buffer is not referenced during resize.
             unsafe {
                 self.context
                     .OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
+            }
+            // SAFETY: flushing submits pending commands on this context before
+            // the swap chain is resized; bindings are restored on next render.
+            unsafe {
                 self.context.Flush();
             }
             self.rtv = None;
@@ -848,6 +880,8 @@ impl GpuOverlay {
                     DXGI_SWAP_CHAIN_FLAG(0),
                 )?;
             }
+            // SAFETY: `swapchain` was just resized; buffer 0 is the new
+            // back-buffer reference returned for rendering.
             let backbuffer: ID3D11Texture2D = unsafe { swapchain.GetBuffer(0) }?;
             self.rtv = Some(create_render_target(&self.device, &backbuffer)?);
             self.target_size = (width, height);
@@ -875,13 +909,16 @@ impl GpuOverlay {
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
-        // SAFETY: all COM objects are valid and owned by this struct; the
-        // constant struct and viewport live for the synchronous calls; the
-        // image SRV references the texture kept alive in `self.image`.
+        // SAFETY: `rtv` is a valid render-target view for this device and the
+        // clear color slice is a temporary value alive for the call.
         unsafe {
-            let context = &self.context;
-            context.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 0.0]);
-            context.UpdateSubresource(
+            self.context
+                .ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 0.0]);
+        }
+        // SAFETY: `self.constants` is a valid constant buffer and `constants`
+        // points to a live `QuadConstants` value for the duration of the call.
+        unsafe {
+            self.context.UpdateSubresource(
                 &self.constants,
                 0,
                 None,
@@ -889,18 +926,65 @@ impl GpuOverlay {
                 0,
                 0,
             );
-            context.IASetInputLayout(None::<&ID3D11InputLayout>);
-            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context.VSSetShader(&self.vs, None);
-            context.PSSetShader(&self.ps, None);
-            context.RSSetState(&self.rasterizer);
-            context.RSSetViewports(Some(&[viewport]));
-            context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None::<&ID3D11DepthStencilView>);
-            context.PSSetShaderResources(0, Some(&[Some(image.srv.clone())]));
-            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
-            context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
-            context.Draw(3, 0);
+        }
+        // SAFETY: `self.context` is a valid device context; `None` clears the
+        // input layout binding.
+        unsafe {
+            self.context.IASetInputLayout(None::<&ID3D11InputLayout>);
+        }
+        // SAFETY: valid device context; the topology argument is a plain enum.
+        unsafe {
+            self.context
+                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+        // SAFETY: `self.vs` is a valid vertex shader owned by this struct.
+        unsafe {
+            self.context.VSSetShader(&self.vs, None);
+        }
+        // SAFETY: `self.ps` is a valid pixel shader owned by this struct.
+        unsafe {
+            self.context.PSSetShader(&self.ps, None);
+        }
+        // SAFETY: `self.rasterizer` is a valid rasterizer state owned by this struct.
+        unsafe {
+            self.context.RSSetState(&self.rasterizer);
+        }
+        // SAFETY: `viewport` is a live local array element for the call.
+        unsafe {
+            self.context.RSSetViewports(Some(&[viewport]));
+        }
+        // SAFETY: `rtv` is a valid render-target view; no depth-stencil view is bound.
+        unsafe {
+            self.context
+                .OMSetRenderTargets(Some(&[Some(rtv.clone())]), None::<&ID3D11DepthStencilView>);
+        }
+        // SAFETY: `image.srv` references the texture kept alive in `self.image`.
+        unsafe {
+            self.context
+                .PSSetShaderResources(0, Some(&[Some(image.srv.clone())]));
+        }
+        // SAFETY: `self.sampler` is a valid sampler state owned by this struct.
+        unsafe {
+            self.context
+                .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+        }
+        // SAFETY: `self.constants` is a valid constant buffer owned by this struct.
+        unsafe {
+            self.context
+                .VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+        }
+        // SAFETY: `self.constants` is a valid constant buffer owned by this struct.
+        unsafe {
+            self.context
+                .PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+        }
+        // SAFETY: the pipeline state is fully bound and Draw issues 3 vertices.
+        unsafe {
+            self.context.Draw(3, 0);
+        }
+        // SAFETY: `swapchain` is a valid swap chain; Present synchronizes with
+        // vsync interval 1 and flags 0.
+        unsafe {
             swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
         }
         Ok(())
@@ -952,25 +1036,30 @@ fn compile_shader(
     };
     if let Err(error) = result {
         if let Some(errors) = errors {
-            // SAFETY: the error blob is owned by us and holds valid bytes.
-            let message = unsafe {
-                let bytes = std::slice::from_raw_parts(
-                    errors.GetBufferPointer() as *const u8,
-                    errors.GetBufferSize(),
-                );
-                String::from_utf8_lossy(bytes)
-                    .trim_end_matches('\0')
-                    .to_owned()
-            };
+            // SAFETY: `errors` is a valid blob owned by this scope and its
+            // buffer remains alive for these calls.
+            let error_ptr = unsafe { errors.GetBufferPointer() };
+            // SAFETY: `errors` is a valid blob; the length matches the buffer
+            // returned by GetBufferPointer.
+            let error_len = unsafe { errors.GetBufferSize() };
+            // SAFETY: `error_ptr` points to `error_len` initialized bytes owned
+            // by `errors`, which is not mutated while the slice is used.
+            let bytes = unsafe { std::slice::from_raw_parts(error_ptr as *const u8, error_len) };
+            let message = String::from_utf8_lossy(bytes)
+                .trim_end_matches('\0')
+                .to_owned();
             tracing::error!("overlay: shader compilation failed: {error}: {message}");
         }
         return Err(error);
     }
     let blob = blob.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-    // SAFETY: the blob owns the compiled bytecode for its whole lifetime.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
-    };
+    // SAFETY: `blob` is a valid blob that owns the compiled bytecode.
+    let blob_ptr = unsafe { blob.GetBufferPointer() };
+    // SAFETY: `blob` is a valid blob; the length matches its bytecode buffer.
+    let blob_len = unsafe { blob.GetBufferSize() };
+    // SAFETY: `blob_ptr` points to `blob_len` initialized bytecode bytes owned
+    // by `blob`, which stays alive until the copy completes.
+    let bytes = unsafe { std::slice::from_raw_parts(blob_ptr as *const u8, blob_len) };
     Ok(bytes.to_vec())
 }
 
@@ -1029,9 +1118,8 @@ fn create_overlay_window() -> Option<HWND> {
             // window; alpha 255 with LWA_ALPHA enables it for composition
             // without changing the per-pixel alpha produced by
             // DirectComposition.
-            if let Err(error) =
-                unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
-            {
+            let layered = unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) };
+            if let Err(error) = layered {
                 tracing::warn!("overlay: SetLayeredWindowAttributes failed: {error}");
             }
             // SAFETY: `hwnd` is our window. The documented `NonRudeHWND`
@@ -1204,9 +1292,9 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
         let directory_changed = !handles.is_empty() && wait == WAIT_OBJECT_0;
 
         let mut message = MSG::default();
-        // SAFETY: `message` is a valid local filled by PeekMessageW; messages
-        // are dispatched on the thread that owns the window.
         loop {
+            // SAFETY: `message` is a valid local filled by PeekMessageW on the
+            // thread that owns the overlay window.
             let has_message = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) };
             if !has_message.as_bool() {
                 break;
@@ -1219,9 +1307,13 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
                 gpu.tick_animation();
                 continue;
             }
-            // SAFETY: messages were produced by the system for our window.
+            // SAFETY: `message` was filled by PeekMessageW for this thread.
             unsafe {
                 let _ = TranslateMessage(&message);
+            }
+            // SAFETY: `message` belongs to this thread's queue and is dispatched
+            // to the overlay window procedure.
+            unsafe {
                 DispatchMessageW(&message);
             }
             if message.message != WM_APP_REQUEST {

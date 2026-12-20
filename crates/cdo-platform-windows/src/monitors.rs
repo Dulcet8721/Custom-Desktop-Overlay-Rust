@@ -208,8 +208,13 @@ mod win {
         let mut message = MSG::default();
         // SAFETY: standard Win32 message loop on the thread that owns `hwnd`.
         while unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+            // SAFETY: `message` was filled by GetMessageW on this thread.
             unsafe {
                 TranslateMessage(&message);
+            }
+            // SAFETY: `message` belongs to this thread's queue and is dispatched
+            // to the window procedure that owns it.
+            unsafe {
                 DispatchMessageW(&message);
             }
         }
