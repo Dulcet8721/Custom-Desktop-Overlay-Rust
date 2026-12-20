@@ -465,7 +465,8 @@ impl SettingsUi {
             match source {
                 Some(index) => {
                     self.request_preview(index);
-                    self.profile_row(ui, index, action);
+                    let focus = self.take_row_focus_request(index);
+                    self.profile_row(ui, index, action, focus);
                 }
                 None => {
                     let Some(preview) = preview else {
@@ -474,7 +475,8 @@ impl SettingsUi {
                     if preview.releasing {
                         // Release frame: the row is shown in its landing slot.
                         self.request_preview(preview.from);
-                        self.profile_row(ui, preview.from, action);
+                        let focus = self.take_row_focus_request(preview.from);
+                        self.profile_row(ui, preview.from, action, focus);
                     } else {
                         let (rect, _) = ui.allocate_exact_size(
                             vec2(ui.available_width(), ROW_HEIGHT),
@@ -515,11 +517,24 @@ impl SettingsUi {
         }
     }
 
+    fn take_row_focus_request(&mut self, index: usize) -> bool {
+        let Some(profile) = self.profiles.get(index) else {
+            return false;
+        };
+        if self.focus_profile_row == Some(profile.id) {
+            self.focus_profile_row = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn profile_row(
         &self,
         ui: &mut egui::Ui,
         index: usize,
         action: &mut Option<ProfileAction>,
+        request_focus: bool,
     ) {
         let data = self.row_data(index);
         let profile_id = data.id;
@@ -561,7 +576,11 @@ impl SettingsUi {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
-            if response.secondary_clicked() || response.double_clicked() || response.clicked() {
+            if request_focus
+                || response.secondary_clicked()
+                || response.double_clicked()
+                || response.clicked()
+            {
                 response.request_focus();
             }
             if response.secondary_clicked() {
@@ -749,6 +768,7 @@ impl SettingsUi {
         // Only select the new profile for editing; activation stays explicit
         // (double-click/context menu, profile hotkey or process switch).
         self.select_profile(index);
+        self.focus_profile_row = Some(id);
         self.profiles_scroll_to_end = true;
         // Adding a profile can change the fallback target/priority.
         self.process_refresh_requested = true;
@@ -775,6 +795,7 @@ impl SettingsUi {
             enabled: false,
         });
         self.select_profile(new_index);
+        self.focus_profile_row = Some(id);
         self.profiles_scroll_to_end = true;
     }
 
@@ -807,6 +828,9 @@ impl SettingsUi {
                 .get(index.min(self.profiles.len().saturating_sub(1)))
                 .map(|profile| profile.id);
         }
+        // Keep keyboard focus on the selected successor after a deletion so
+        // pressing Delete again removes the next profile.
+        self.focus_profile_row = self.selected_profile;
         if self.fallback_profile == Some(removed) {
             self.fallback_profile = self.profiles.first().map(|profile| profile.id);
         }

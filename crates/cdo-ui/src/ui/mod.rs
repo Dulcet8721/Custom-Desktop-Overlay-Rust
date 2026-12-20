@@ -226,6 +226,9 @@ pub struct SettingsUi {
     profiles_scroll_override: Option<f32>,
     profiles_scroll_to_end: bool,
     focus_name_field: bool,
+    /// Profile row that should take keyboard focus on its next layout pass
+    /// (after creating, duplicating or deleting a profile).
+    focus_profile_row: Option<ProfileId>,
     next_profile_id: ProfileId,
     config_path: Option<PathBuf>,
     renderer: config::RendererConfig,
@@ -435,6 +438,7 @@ impl SettingsUi {
             profiles_scroll_override: None,
             profiles_scroll_to_end: false,
             focus_name_field: false,
+            focus_profile_row: None,
             next_profile_id,
             config_path,
             renderer: config.renderer.clone(),
