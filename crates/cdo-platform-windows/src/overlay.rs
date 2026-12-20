@@ -436,15 +436,15 @@ impl GpuOverlay {
     /// overlay and are logged once.
     fn apply(&mut self, request: &OverlayRequest) -> bool {
         if !request.visible {
-            self.hide();
+            self.clear_resources();
             return false;
         }
         let (Some(monitor), Some(path)) = (request.monitor, request.image.as_deref()) else {
-            self.hide();
+            self.clear_resources();
             return false;
         };
         if monitor.width <= 0 || monitor.height <= 0 {
-            self.hide();
+            self.clear_resources();
             return false;
         }
 
@@ -460,7 +460,7 @@ impl GpuOverlay {
                 Ok(source) => source,
                 Err(error) => {
                     tracing::warn!("overlay: {}: {error}", path.display());
-                    self.hide();
+                    self.clear_resources();
                     return true;
                 }
             };
@@ -508,7 +508,7 @@ impl GpuOverlay {
                 }
                 Err(error) => {
                     tracing::error!("overlay: texture upload failed: {error}");
-                    self.hide();
+                    self.clear_resources();
                     return false;
                 }
             }
@@ -516,13 +516,13 @@ impl GpuOverlay {
         let Some((image_width, image_height)) =
             self.image.as_ref().map(|image| (image.width, image.height))
         else {
-            self.hide();
+            self.clear_resources();
             return false;
         };
 
         let (scaled_w, scaled_h) = geometry::scaled_size(image_width, image_height, request.scale);
         if scaled_w <= 0 || scaled_h <= 0 {
-            self.hide();
+            self.clear_resources();
             return false;
         }
 
@@ -559,7 +559,7 @@ impl GpuOverlay {
         }
         if let Err(error) = self.ensure_target(window_rect) {
             tracing::error!("overlay: target setup failed: {error}");
-            self.hide();
+            self.clear_resources();
             return false;
         }
 
@@ -609,7 +609,7 @@ impl GpuOverlay {
             };
             if let Err(error) = presented {
                 tracing::error!("overlay: present failed: {error}");
-                self.hide();
+                self.clear_resources();
                 return false;
             }
             self.drawn = Some(draw_key);
@@ -655,6 +655,42 @@ impl GpuOverlay {
             }
             self.shown = false;
         }
+    }
+
+    /// Hide the overlay and release the decoded frames, texture and swap-chain
+    /// resources while nothing is shown. The next visible request reloads and
+    /// recreates them.
+    fn clear_resources(&mut self) {
+        self.hide();
+        self.image = None;
+        self.drawn = None;
+        self.last_view = None;
+        if self.rtv.is_some() || self.swapchain.is_some() {
+            // SAFETY: `context` belongs to this overlay thread; unbinding the
+            // render target lets the swap chain and RTV be released.
+            unsafe {
+                self.context
+                    .OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
+            }
+        }
+        self.rtv = None;
+        if self.swapchain.is_some() {
+            // SAFETY: `visual` and `dcomp` are valid COM objects on this
+            // thread; detach the swap chain before dropping the last local
+            // reference so DirectComposition releases it too.
+            // SAFETY: `visual` is a valid COM object owned by this struct.
+            unsafe {
+                let _ = self.visual.SetContent(None::<&windows::core::IUnknown>);
+            }
+            // SAFETY: `dcomp` is a valid composition device; Commit applies the
+            // detached-content change on this thread.
+            unsafe {
+                let _ = self.dcomp.Commit();
+            }
+            self.swapchain = None;
+        }
+        self.target_size = (0, 0);
+        self.window_rect = None;
     }
 
     fn start_animation_timer(&mut self, delay_ms: u32) {

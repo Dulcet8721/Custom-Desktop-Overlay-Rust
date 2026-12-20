@@ -741,7 +741,8 @@ impl eframe::App for App {
         self.process_process_events();
         if self.settings_visible {
             self.ui.process_hotkey_field_right_clicks(ctx);
-            self.ui.process_hotkey_capture(ctx);
+            let win_down = self.platform.win_modifier_down();
+            self.ui.process_hotkey_capture(ctx, win_down);
         }
 
         let monitor_event = self

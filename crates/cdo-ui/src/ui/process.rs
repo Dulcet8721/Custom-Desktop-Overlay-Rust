@@ -190,18 +190,15 @@ impl SettingsUi {
         profile_id: ProfileId,
     ) -> Option<String> {
         let normalized = profile_switch::normalize_process_name(process)?;
-        self.profiles
-            .iter()
-            .find(|profile| {
-                profile.id != profile_id
-                    && profile
-                        .process
-                        .as_deref()
-                        .and_then(profile_switch::normalize_process_name)
-                        .as_deref()
-                        == Some(normalized.as_str())
-            })
-            .map(|profile| profile.name.clone())
+        let owner = self.profiles.iter().find(|profile| {
+            profile
+                .process
+                .as_deref()
+                .and_then(profile_switch::normalize_process_name)
+                .as_deref()
+                == Some(normalized.as_str())
+        })?;
+        (owner.id != profile_id).then(|| owner.name.clone())
     }
 
     /// Set or clear a profile's process binding, rejecting duplicates.

@@ -27,6 +27,9 @@ pub(super) enum CaptureShortcutError {
     /// A plain key without Ctrl, Alt or Shift would steal normal typing.
     #[error("Add Ctrl, Alt or Shift")]
     MissingModifier,
+    /// Win/Super is not representable in captured egui modifiers.
+    #[error("Win shortcuts are not supported in UI")]
+    WinNotSupported,
 }
 
 /// Result of looking at one frame of keyboard/pointer input while capturing.
@@ -145,9 +148,11 @@ pub(super) fn captured_shortcut(
 pub(super) fn take_capture_input(
     input: &mut egui::InputState,
     capture_rect: Option<Rect>,
+    win_held: bool,
 ) -> CaptureInput {
     let mut outcome = CaptureInput::None;
     let mut pointer_outside = false;
+    let mut win_down = win_held;
     input.events.retain(|event| match event {
         egui::Event::PointerButton { pos, pressed, .. } => {
             if *pressed && !capture_rect.is_some_and(|rect| rect.contains(*pos)) {
@@ -162,6 +167,10 @@ pub(super) fn take_capture_input(
             repeat,
             modifiers,
         } => {
+            if matches!(key, egui::Key::SuperLeft | egui::Key::SuperRight) {
+                win_down = *pressed;
+                return false;
+            }
             if !*pressed || *repeat {
                 return false;
             }
@@ -179,6 +188,10 @@ pub(super) fn take_capture_input(
             // the key left of 1 is Backtick/ё on any layout).
             let mapped = physical_key.unwrap_or(*key);
             if is_modifier_key(*key) || is_modifier_key(mapped) {
+                return false;
+            }
+            if win_down {
+                outcome = CaptureInput::Invalid(CaptureShortcutError::WinNotSupported);
                 return false;
             }
             outcome = match captured_shortcut(mapped, *modifiers) {
@@ -620,7 +633,7 @@ impl SettingsUi {
     }
 
     /// Process one frame of keyboard input while a hotkey field is capturing.
-    pub fn process_hotkey_capture(&mut self, ctx: &egui::Context) {
+    pub fn process_hotkey_capture(&mut self, ctx: &egui::Context, win_down: bool) {
         let Some(slot) = self.hotkey_capture else {
             return;
         };
@@ -630,7 +643,7 @@ impl SettingsUi {
             return;
         }
         let capture_rect = self.hotkey_capture_rect;
-        let outcome = ctx.input_mut(|input| take_capture_input(input, capture_rect));
+        let outcome = ctx.input_mut(|input| take_capture_input(input, capture_rect, win_down));
         match outcome {
             CaptureInput::None => {}
             CaptureInput::Cancel => self.cancel_hotkey_capture(),

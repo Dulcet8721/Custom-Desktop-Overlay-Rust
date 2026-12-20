@@ -65,6 +65,11 @@ pub trait Platform: Send + Sync + 'static {
     /// overlay is shown for the first time; not a polling loop.
     fn foreground_process(&self) -> Option<String>;
 
+    /// True while the Windows/Super modifier key is physically held.
+    fn win_modifier_down(&self) -> bool {
+        false
+    }
+
     /// Enumerate currently detected monitors.
     fn list_monitors(&self) -> Vec<MonitorInfo>;
 

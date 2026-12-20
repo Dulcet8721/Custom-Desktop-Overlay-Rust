@@ -80,6 +80,10 @@ impl Platform for WindowsPlatform {
         process_service::foreground_process()
     }
 
+    fn win_modifier_down(&self) -> bool {
+        system::win_modifier_down()
+    }
+
     fn list_monitors(&self) -> Vec<MonitorInfo> {
         monitors::list()
     }

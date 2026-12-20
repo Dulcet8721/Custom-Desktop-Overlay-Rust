@@ -30,6 +30,25 @@ pub fn show_error(message: &str) {
     tracing::warn!("{message}");
 }
 
+/// True when either Windows/Super key is physically held.
+pub fn win_modifier_down() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LWIN, VK_RWIN};
+        let down = |vk: i32| -> bool {
+            // SAFETY: GetAsyncKeyState is a simple key-state query with no
+            // pointer preconditions; the high bit means the key is down.
+            (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+        };
+        down(VK_LWIN.0 as i32) || down(VK_RWIN.0 as i32)
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Readable GL_RENDERER name for logs. Kept in the platform module so the
 /// single OpenGL FFI call of the application stays at the platform boundary.
 pub fn opengl_renderer_name(gl: &glow::Context) -> Option<String> {

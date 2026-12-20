@@ -71,6 +71,9 @@ struct GifPreview {
 /// At most this many previews are kept; the least recently used entry is
 /// evicted first (its GPU texture and animated frames are released).
 const MAX_CACHED_PREVIEWS: usize = 10;
+/// Failed preview decodes are retried after this interval so a restored or
+/// mounted file recovers without re-picking it manually.
+const ERROR_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 fn decode_preview_payload(
     path: &Path,
@@ -114,7 +117,7 @@ pub struct PreviewCache {
     /// Paths already checked for an animated preview (static GIFs and GIFs
     /// over the preview limits) so they are not decoded again every frame.
     animation_checked: HashSet<PathBuf>,
-    errors: HashMap<PathBuf, String>,
+    errors: HashMap<PathBuf, (String, Instant)>,
     /// Non-blocking animation-preview errors: the static preview still works
     /// and may be evicted/reloaded independently.
     animation_errors: HashMap<PathBuf, String>,
@@ -174,9 +177,13 @@ impl PreviewCache {
     /// before or is being decoded. Called every frame for visible previews;
     /// failed paths are not retried until the user re-picks the image.
     pub fn request(&mut self, path: PathBuf) {
-        if self.textures.contains_key(&path)
-            || self.pending.contains_key(&path)
-            || self.errors.contains_key(&path)
+        if self.textures.contains_key(&path) || self.pending.contains_key(&path) {
+            return;
+        }
+        if self
+            .errors
+            .get(&path)
+            .is_some_and(|(_, at)| at.elapsed() < ERROR_RETRY_INTERVAL)
         {
             return;
         }
@@ -198,12 +205,18 @@ impl PreviewCache {
     /// already cached, and is remembered for static GIFs / oversized GIFs so
     /// their animation is not decoded again every frame.
     pub fn request_animated(&mut self, path: PathBuf) {
-        if self.animations.contains_key(&path)
-            || self.pending.contains_key(&path)
-            || self.errors.contains_key(&path)
-            || (self.textures.contains_key(&path)
-                && (self.animation_checked.contains(&path)
-                    || self.animation_errors.contains_key(&path)))
+        if self.animations.contains_key(&path) || self.pending.contains_key(&path) {
+            return;
+        }
+        if self
+            .errors
+            .get(&path)
+            .is_some_and(|(_, at)| at.elapsed() < ERROR_RETRY_INTERVAL)
+        {
+            return;
+        }
+        if self.textures.contains_key(&path)
+            && (self.animation_checked.contains(&path) || self.animation_errors.contains_key(&path))
         {
             return;
         }
@@ -214,8 +227,13 @@ impl PreviewCache {
         self.next_generation = self.next_generation.saturating_add(1);
         let generation = self.next_generation;
         let Some(jobs) = &self.jobs else {
-            self.errors
-                .insert(path, "could not start the image decoder".to_owned());
+            self.errors.insert(
+                path,
+                (
+                    "could not start the image decoder".to_owned(),
+                    Instant::now(),
+                ),
+            );
             return;
         };
         self.pending.insert(path.clone(), generation);
@@ -228,8 +246,10 @@ impl PreviewCache {
             .is_err()
         {
             self.pending.remove(&path);
-            self.errors
-                .insert(path, "image decoder is not running".to_owned());
+            self.errors.insert(
+                path,
+                ("image decoder is not running".to_owned(), Instant::now()),
+            );
         }
     }
 
@@ -363,7 +383,7 @@ impl PreviewCache {
                 Err(error) => {
                     let error = error.to_string();
                     tracing::warn!(path = %result.path.display(), %error, "image: preview failed");
-                    self.errors.insert(result.path, error);
+                    self.errors.insert(result.path, (error, Instant::now()));
                 }
             }
         }
@@ -395,8 +415,8 @@ impl PreviewCache {
     pub fn error(&self, path: &Path) -> Option<String> {
         self.errors
             .get(path)
-            .or_else(|| self.animation_errors.get(path))
-            .cloned()
+            .map(|(error, _)| error.clone())
+            .or_else(|| self.animation_errors.get(path).cloned())
     }
 
     /// Freeze animated preview playback while the settings window is hidden.

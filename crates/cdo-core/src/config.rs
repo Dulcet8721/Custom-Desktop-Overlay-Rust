@@ -368,9 +368,12 @@ pub fn save(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     }
 
     if path.exists() {
-        // Copy the current primary to the backup before touching it, so a
-        // failed save never loses the last valid copy.
-        if let Err(error) = fs::copy(path, &backup) {
+        // Only refresh the backup from the current primary when it is a valid
+        // configuration; a corrupt primary must never overwrite a good .bak.
+        let primary_valid = fs::read_to_string(path).ok().is_some_and(|text| {
+            has_toml_content(&text) && toml::from_str::<AppConfig>(&text).is_ok()
+        });
+        if primary_valid && let Err(error) = fs::copy(path, &backup) {
             let _ = fs::remove_file(&tmp);
             return Err(error.into());
         }
