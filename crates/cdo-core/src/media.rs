@@ -14,6 +14,10 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_DIMENSION: u32 = 16_384;
 /// Maximum accepted total pixel count.
 pub const MAX_PIXELS: u64 = 40_000_000;
+/// Decoder memory budget: up to three RGBA buffers for the largest accepted
+/// image (persistent canvas/frame plus a composited frame) with headroom for
+/// codec scratch buffers.
+pub(crate) const MAX_DECODE_ALLOC: u64 = MAX_PIXELS * 4 * 3 + 32 * 1024 * 1024;
 /// Longest side of a cached preview image in pixels.
 pub const PREVIEW_MAX_SIDE: u32 = 512;
 
@@ -259,11 +263,7 @@ fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), MediaError
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
-    limits.max_alloc = Some(
-        MAX_PIXELS
-            .saturating_mul(4)
-            .saturating_add(32 * 1024 * 1024),
-    );
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     let decoded = reader
         .decode()

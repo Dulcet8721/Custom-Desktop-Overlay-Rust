@@ -76,11 +76,7 @@ fn gif_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(crate::media::MAX_DIMENSION);
     limits.max_image_height = Some(crate::media::MAX_DIMENSION);
-    limits.max_alloc = Some(
-        crate::media::MAX_PIXELS
-            .saturating_mul(4)
-            .saturating_add(32 * 1024 * 1024),
-    );
+    limits.max_alloc = Some(crate::media::MAX_DECODE_ALLOC);
     limits
 }
 

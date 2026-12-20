@@ -641,17 +641,6 @@ impl App {
         }
     }
 
-    /// Toggle the overlay visibility flag; the next logic pass publishes the
-    /// updated [`OverlayRequest`] to the overlay service.
-    pub fn toggle_overlay_visibility(&mut self) {
-        self.ui.toggle_overlay_visibility();
-    }
-
-    /// Ask the event loop to save the configuration and exit.
-    pub fn request_quit(&mut self, ctx: &egui::Context) {
-        self.quit_app(ctx);
-    }
-
     fn quit_app(&mut self, ctx: &egui::Context) {
         self.quit_requested = true;
         self.ui.save_config();

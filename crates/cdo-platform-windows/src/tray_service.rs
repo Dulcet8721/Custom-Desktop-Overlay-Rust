@@ -95,9 +95,9 @@ mod win {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
-        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-        GetSystemMetrics, HICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG,
-        PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
+        DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EndMenu, GetCursorPos,
+        GetMessageW, GetSystemMetrics, HICON, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+        MSG, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSMICON,
         SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
         TrackPopupMenu, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
         WM_DESTROY, WM_LBUTTONDBLCLK, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
@@ -196,6 +196,11 @@ mod win {
     struct Shared {
         hide_overlay: AtomicBool,
         dark_theme: AtomicBool,
+        /// Set by `ServiceHandle::drop` and by `WM_CLOSE`/`WM_APP_SHUTDOWN`.
+        /// The message loop and `show_menu` check it instead of relying on a
+        /// single message: a nested `TrackPopupMenu` loop consumes messages
+        /// without the outer loop seeing them.
+        shutdown: AtomicBool,
         wake: Arc<dyn Fn() + Send + Sync>,
     }
 
@@ -227,6 +232,7 @@ mod win {
             let shared = Arc::new(Shared {
                 hide_overlay: AtomicBool::new(false),
                 dark_theme: AtomicBool::new(dark_theme),
+                shutdown: AtomicBool::new(false),
                 wake: Arc::from(wake),
             });
             let (event_tx, rx) = mpsc::channel();
@@ -273,10 +279,16 @@ mod win {
 
     impl Drop for ServiceHandle {
         fn drop(&mut self) {
+            // Publish the shutdown flag before waking the thread so the loop
+            // exits even if the wake-up message is consumed by a modal popup
+            // menu loop or arrives after the last check.
+            self.shared.shutdown.store(true, Ordering::Release);
             // SAFETY: PostMessageW is thread-safe and `hwnd` belongs to the
             // thread we join below.
             unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                if PostMessageW(Some(self.hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0)).is_err() {
+                    tracing::warn!("tray: could not post shutdown message");
+                }
             }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -432,6 +444,13 @@ mod win {
         unsafe {
             let _ = DestroyMenu(menu);
         }
+        if TRAY_STATE.with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .is_some_and(|state| state.shared.shutdown.load(Ordering::Acquire))
+        }) {
+            return;
+        }
         // SAFETY: `hwnd` is our listener window; posting WM_NULL is the classic
         // tray-menu fix so the menu closes on the next outside click.
         unsafe {
@@ -519,7 +538,7 @@ mod win {
         apply_theme(shared.dark_theme.load(Ordering::Relaxed));
         TRAY_STATE.with(|cell| {
             *cell.borrow_mut() = Some(ThreadState {
-                shared,
+                shared: Arc::clone(&shared),
                 events,
                 taskbar_created,
                 nid,
@@ -570,7 +589,7 @@ mod win {
         }
 
         let mut message = MSG::default();
-        loop {
+        while !shared.shutdown.load(Ordering::Acquire) {
             // SAFETY: standard message loop on the thread owning `hwnd`.
             let result = unsafe { GetMessageW(&mut message, None, 0, 0) };
             if result.0 <= 0 {
@@ -584,9 +603,6 @@ mod win {
             // to the tray window procedure.
             unsafe {
                 DispatchMessageW(&message);
-            }
-            if message.message == WM_APP_SHUTDOWN {
-                break;
             }
         }
 
@@ -638,13 +654,18 @@ mod win {
                     apply_theme(dark);
                     return LRESULT(0);
                 }
-                WM_CLOSE => {
-                    // Let the message loop remove the tray icon and release
-                    // resources before the owner window is destroyed.
-                    // SAFETY: `hwnd` belongs to this thread.
-                    unsafe {
-                        let _ = PostMessageW(Some(hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
-                    }
+                WM_CLOSE | WM_APP_SHUTDOWN => {
+                    // Stop the loop through the shared flag and dismiss an
+                    // active popup menu if this message is dispatched inside
+                    // TrackPopupMenu's nested loop. The outer loop removes the
+                    // tray icon and destroys the window once the menu returns.
+                    TRAY_STATE.with(|cell| {
+                        if let Some(state) = cell.borrow().as_ref() {
+                            state.shared.shutdown.store(true, Ordering::Release);
+                        }
+                    });
+                    // SAFETY: ends the calling thread's active menu, if any.
+                    let _ = unsafe { EndMenu() };
                     return LRESULT(0);
                 }
                 WM_DESTROY => {

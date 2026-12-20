@@ -152,13 +152,14 @@ fn clamp_profile_offsets(
     monitors: &[MonitorInfo],
     monitor: usize,
 ) -> (i32, i32) {
-    let (width, height) = monitors
-        .get(monitor)
-        .map(|monitor| (monitor.width, monitor.height))
-        .unwrap_or((2560, 1440));
+    let Some(monitor) = monitors.get(monitor) else {
+        // No real monitor to clamp against (for example, portable stubs or a
+        // transient empty monitor list): keep the saved offsets intact.
+        return (offset_x, offset_y);
+    };
     (
-        geometry::clamp_offset(offset_x, width),
-        geometry::clamp_offset(offset_y, height),
+        geometry::clamp_offset(offset_x, monitor.width),
+        geometry::clamp_offset(offset_y, monitor.height),
     )
 }
 

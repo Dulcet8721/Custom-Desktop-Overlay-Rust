@@ -94,13 +94,16 @@ impl SettingsUi {
             .enumerate()
             .map(|(index, monitor)| format!("{}. {}", index + 1, monitor.label()))
             .collect();
-        let (monitor_width, monitor_height) = monitors
+        let monitor_size = monitors
             .get(profile.monitor)
-            .map(|monitor| (monitor.width, monitor.height))
-            .unwrap_or((2560, 1440));
-        let (half_width, half_height) = (monitor_width / 2, monitor_height / 2);
-        profile.offset_x = geometry::clamp_offset(profile.offset_x, monitor_width);
-        profile.offset_y = geometry::clamp_offset(profile.offset_y, monitor_height);
+            .map(|monitor| (monitor.width, monitor.height));
+        let (half_width, half_height) = monitor_size
+            .map(|(width, height)| (width / 2, height / 2))
+            .unwrap_or((1280, 720));
+        if let Some((width, height)) = monitor_size {
+            profile.offset_x = geometry::clamp_offset(profile.offset_x, width);
+            profile.offset_y = geometry::clamp_offset(profile.offset_y, height);
+        }
         profile.scale = sanitize_scale(profile.scale);
 
         let previews_enabled = self.previews_enabled;

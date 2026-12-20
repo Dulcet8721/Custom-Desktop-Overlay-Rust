@@ -95,6 +95,9 @@ pub struct PreviewCache {
     /// Single-slot cache: only the GIF open in Profile Settings keeps its
     /// downscaled frames; switching profiles releases the previous frames.
     animations: HashMap<PathBuf, GifPreview>,
+    /// Profile Settings path whose animation is currently wanted. Async
+    /// results for other paths must not replace the single animation slot.
+    animation_focus: Option<PathBuf>,
     /// Paths already checked for an animated preview (static GIFs and GIFs
     /// over the preview limits) so they are not decoded again every frame.
     animation_checked: HashSet<PathBuf>,
@@ -139,6 +142,7 @@ impl PreviewCache {
             rx,
             textures: HashMap::new(),
             animations: HashMap::new(),
+            animation_focus: None,
             animation_checked: HashSet::new(),
             errors: HashMap::new(),
             pending: HashMap::new(),
@@ -166,6 +170,7 @@ impl PreviewCache {
     /// profile without an image, an already-checked static image or an error
     /// releases frames of the previously open GIF immediately.
     pub fn keep_animation(&mut self, path: Option<&Path>) {
+        self.animation_focus = path.map(Path::to_path_buf);
         self.animations
             .retain(|cached, _| path.is_some_and(|keep| cached == keep));
     }
@@ -234,6 +239,7 @@ impl PreviewCache {
         }
         self.textures.clear();
         self.animations.clear();
+        self.animation_focus = None;
         self.animation_checked.clear();
         self.errors.clear();
         self.pending.clear();
@@ -280,8 +286,12 @@ impl PreviewCache {
                     self.textures
                         .insert(result.path.clone(), PreviewEntry { texture, info });
                     let had_animation = payload.animation.is_some();
-                    if let Some(animation) = payload.animation {
+                    if let Some(animation) = payload.animation
+                        && self.animation_focus.as_deref() == Some(result.path.as_path())
+                    {
                         // Single-slot cache: frames of a previous GIF are freed.
+                        // Ignore animated frames from a stale result whose
+                        // profile is no longer the focused one.
                         self.animations.clear();
                         let image = egui::ColorImage::from_rgba_unmultiplied(
                             [animation.width as usize, animation.height as usize],
