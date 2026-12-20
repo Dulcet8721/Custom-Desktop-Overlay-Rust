@@ -481,6 +481,11 @@ impl SettingsUi {
         self.previews.pause_animations();
     }
 
+    /// Resume animated previews after the settings window is shown again.
+    pub fn resume_previews(&mut self) {
+        self.previews.resume_animations();
+    }
+
     /// Index of the active profile in the current list, if any.
     pub fn active_profile_index(&self) -> Option<usize> {
         self.active_profile.and_then(|id| self.profile_index(id))

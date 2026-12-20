@@ -640,6 +640,7 @@ impl App {
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {
+        self.ui.resume_previews();
         // Release the platform hide applied before the first frame, then show
         // and focus the window (also covers the "visible but in the
         // background" case, like the old implementation).

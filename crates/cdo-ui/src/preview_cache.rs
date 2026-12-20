@@ -65,7 +65,7 @@ struct GifPreview {
     /// unfocused frames leave it unchanged, pausing the animation.
     elapsed: Duration,
     last_tick: Instant,
-    was_focused: bool,
+    paused: bool,
 }
 
 /// At most this many previews are kept; the least recently used entry is
@@ -108,6 +108,9 @@ pub struct PreviewCache {
     /// Profile Settings path whose animation is currently wanted. Async
     /// results for other paths must not replace the single animation slot.
     animation_focus: Option<PathBuf>,
+    /// Explicitly paused while the settings window is hidden, so a frame
+    /// rendered in the same pass as hiding cannot resume it prematurely.
+    animations_suspended: bool,
     /// Paths already checked for an animated preview (static GIFs and GIFs
     /// over the preview limits) so they are not decoded again every frame.
     animation_checked: HashSet<PathBuf>,
@@ -156,6 +159,7 @@ impl PreviewCache {
             textures: HashMap::new(),
             animations: HashMap::new(),
             animation_focus: None,
+            animations_suspended: false,
             animation_checked: HashSet::new(),
             errors: HashMap::new(),
             animation_errors: HashMap::new(),
@@ -342,7 +346,7 @@ impl PreviewCache {
                                 current_frame: 0,
                                 elapsed: Duration::ZERO,
                                 last_tick: Instant::now(),
-                                was_focused: false,
+                                paused: true,
                             },
                         );
                     }
@@ -397,9 +401,20 @@ impl PreviewCache {
 
     /// Freeze animated preview playback while the settings window is hidden.
     pub fn pause_animations(&mut self) {
+        self.animations_suspended = true;
         let now = Instant::now();
         for animation in self.animations.values_mut() {
-            animation.was_focused = false;
+            animation.paused = true;
+            animation.last_tick = now;
+        }
+    }
+
+    /// Allow animated preview playback again after the window is shown.
+    pub fn resume_animations(&mut self) {
+        self.animations_suspended = false;
+        let now = Instant::now();
+        for animation in self.animations.values_mut() {
+            animation.paused = true;
             animation.last_tick = now;
         }
     }
@@ -414,9 +429,10 @@ impl PreviewCache {
     /// Returns `None` when the path has no animated preview (static image,
     /// GIF too large for animated preview, or previews disabled).
     pub fn animation_texture(&mut self, path: &Path) -> Option<(egui::TextureHandle, Duration)> {
-        let focused = self
-            .ctx
-            .input(|input| input.viewport().focused != Some(false));
+        let focused = !self.animations_suspended
+            && self
+                .ctx
+                .input(|input| input.viewport().focused != Some(false));
         let animation = self.animations.get_mut(path)?;
         let total: u32 = animation.delays_ms.iter().sum();
         if total == 0 || animation.frames.is_empty() {
@@ -424,15 +440,17 @@ impl PreviewCache {
         }
         let now = Instant::now();
         if focused {
-            if !animation.was_focused {
+            if animation.paused {
+                // Resume from the same frame without counting the paused gap.
+                animation.paused = false;
                 animation.last_tick = now;
-                animation.was_focused = true;
+            } else {
+                let delta = now.saturating_duration_since(animation.last_tick);
+                animation.elapsed = animation.elapsed.saturating_add(delta);
+                animation.last_tick = now;
             }
-            let delta = now.saturating_duration_since(animation.last_tick);
-            animation.elapsed = animation.elapsed.saturating_add(delta);
-            animation.last_tick = now;
         } else {
-            animation.was_focused = false;
+            animation.paused = true;
             animation.last_tick = now;
         }
         let elapsed = (animation.elapsed.as_millis() % u128::from(total)) as u32;
