@@ -10,3 +10,6 @@ cdo-platform.workspace = true
 cdo-ui.workspace = true
 eframe.workspace = true
 raw-window-handle.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

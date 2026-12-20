@@ -15,6 +15,8 @@ use image::ImageFormat;
 use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
 
+use crate::media::MediaError;
+
 pub const MAX_GIF_FRAMES: usize = 1000;
 /// Total decoded RGBA pixels across all frames (48 MP ≈ 192 MiB of CPU RAM).
 pub const MAX_GIF_TOTAL_PIXELS: u64 = 48_000_000;
@@ -76,25 +78,24 @@ impl DecodedGif {
 
 /// Decode every frame of the GIF at `path`. Single-frame GIFs are returned as
 /// one frame; callers can treat them as static images.
-pub fn decode_gif(path: &Path) -> Result<DecodedGif, String> {
+pub fn decode_gif(path: &Path) -> Result<DecodedGif, MediaError> {
     let info = crate::media::probe(path)?;
     let bytes = crate::media::read_limited(path)?;
 
     let decoder = GifDecoder::new(Cursor::new(bytes))
-        .map_err(|error| format!("cannot decode GIF: {error}"))?;
+        .map_err(|error| MediaError::GifDecode(error.to_string()))?;
     let raw_frames = decoder
         .into_frames()
         .collect_frames()
-        .map_err(|error| format!("cannot decode GIF frames: {error}"))?;
+        .map_err(|error| MediaError::GifFrameDecode(error.to_string()))?;
     if raw_frames.is_empty() {
-        return Err("GIF has no frames".to_owned());
+        return Err(MediaError::GifNoFrames);
     }
     if raw_frames.len() > MAX_GIF_FRAMES {
-        return Err(format!(
-            "GIF has too many frames ({}), limit is {}",
-            raw_frames.len(),
-            MAX_GIF_FRAMES
-        ));
+        return Err(MediaError::GifTooManyFrames {
+            count: raw_frames.len(),
+            limit: MAX_GIF_FRAMES,
+        });
     }
 
     let (width, height) = (info.width, info.height);
@@ -102,11 +103,12 @@ pub fn decode_gif(path: &Path) -> Result<DecodedGif, String> {
         .saturating_mul(u64::from(height))
         .saturating_mul(raw_frames.len() as u64);
     if total_pixels > MAX_GIF_TOTAL_PIXELS {
-        return Err(format!(
-            "animated GIF is too large ({} frames of {width}×{height}), limit is {} megapixels total",
-            raw_frames.len(),
-            MAX_GIF_TOTAL_PIXELS / 1_000_000
-        ));
+        return Err(MediaError::GifTooLarge {
+            frames: raw_frames.len(),
+            width,
+            height,
+            limit: MAX_GIF_TOTAL_PIXELS / 1_000_000,
+        });
     }
 
     let mut frames = Vec::with_capacity(raw_frames.len());
@@ -118,7 +120,7 @@ pub fn decode_gif(path: &Path) -> Result<DecodedGif, String> {
         // frame must have the canvas size; reject anything else instead of
         // uploading mismatched textures.
         if rgba.width() != width || rgba.height() != height {
-            return Err("GIF frames have inconsistent dimensions".to_owned());
+            return Err(MediaError::GifInconsistentDimensions);
         }
         frames.push(GifFrame { rgba, delay_ms });
     }
@@ -133,7 +135,10 @@ pub fn decode_gif(path: &Path) -> Result<DecodedGif, String> {
 /// Decode a downscaled animated preview. Returns `Ok(None)` for static GIFs
 /// and for GIFs that exceed the preview animation limits (the caller keeps
 /// the static first frame); `Err` only for unreadable or corrupt files.
-pub fn decode_gif_preview(path: &Path, max_side: u32) -> Result<Option<GifPreviewData>, String> {
+pub fn decode_gif_preview(
+    path: &Path,
+    max_side: u32,
+) -> Result<Option<GifPreviewData>, MediaError> {
     decode_gif_preview_limited(
         path,
         max_side,
@@ -147,11 +152,11 @@ fn decode_gif_preview_limited(
     max_side: u32,
     max_frames: usize,
     max_pixels: u64,
-) -> Result<Option<GifPreviewData>, String> {
+) -> Result<Option<GifPreviewData>, MediaError> {
     let info = crate::media::probe(path)?;
     let bytes = crate::media::read_limited(path)?;
     let decoder = GifDecoder::new(Cursor::new(bytes))
-        .map_err(|error| format!("cannot decode GIF: {error}"))?;
+        .map_err(|error| MediaError::GifDecode(error.to_string()))?;
     let (width, height) = crate::media::preview_dimensions_to(info.width, info.height, max_side);
     let mut frames = Vec::new();
     let mut delays_ms = Vec::new();
@@ -160,7 +165,7 @@ fn decode_gif_preview_limited(
     for frame in decoder.into_frames() {
         let frame = match frame {
             Ok(frame) => frame,
-            Err(error) => return Err(format!("cannot decode GIF frames: {error}")),
+            Err(error) => return Err(MediaError::GifFrameDecode(error.to_string())),
         };
         if frames.len() >= max_frames {
             return Ok(None);

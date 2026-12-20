@@ -387,7 +387,7 @@ mod win {
         let hwnd = match created {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                eprintln!("hotkeys: CreateWindowExW failed: {error}");
+                tracing::error!("hotkeys: CreateWindowExW failed: {error}");
                 let _ = ready_tx.send(None);
                 return;
             }
@@ -402,7 +402,7 @@ mod win {
         } {
             Ok(hook) => Some(hook),
             Err(error) => {
-                eprintln!("hotkeys: could not install taskbar click hook: {error}");
+                tracing::warn!("hotkeys: could not install taskbar click hook: {error}");
                 None
             }
         };

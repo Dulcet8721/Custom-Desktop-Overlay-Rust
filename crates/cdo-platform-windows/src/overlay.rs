@@ -449,7 +449,7 @@ impl GpuOverlay {
             let loaded = match cdo_core::media::load_overlay_source(path) {
                 Ok(source) => source,
                 Err(error) => {
-                    eprintln!("overlay: {}: {error}", path.display());
+                    tracing::warn!("overlay: {}: {error}", path.display());
                     self.hide();
                     return true;
                 }
@@ -496,7 +496,7 @@ impl GpuOverlay {
                     self.drawn = None;
                 }
                 Err(error) => {
-                    eprintln!("overlay: texture upload failed: {error}");
+                    tracing::error!("overlay: texture upload failed: {error}");
                     self.hide();
                     return false;
                 }
@@ -547,7 +547,7 @@ impl GpuOverlay {
             self.hide();
         }
         if let Err(error) = self.ensure_target(window_rect) {
-            eprintln!("overlay: target setup failed: {error}");
+            tracing::error!("overlay: target setup failed: {error}");
             self.hide();
             return false;
         }
@@ -597,7 +597,7 @@ impl GpuOverlay {
                 }
             };
             if let Err(error) = presented {
-                eprintln!("overlay: present failed: {error}");
+                tracing::error!("overlay: present failed: {error}");
                 self.hide();
                 return false;
             }
@@ -704,7 +704,7 @@ impl GpuOverlay {
         if let (Some(rtv), Some(image)) = (self.rtv.as_ref(), self.image.as_ref())
             && let Err(error) = self.render(rtv, image, &view.constants, view.width, view.height)
         {
-            eprintln!("overlay: GIF present failed: {error}");
+            tracing::error!("overlay: GIF present failed: {error}");
             self.hide();
             return;
         }
@@ -962,7 +962,7 @@ fn compile_shader(
                     .trim_end_matches('\0')
                     .to_owned()
             };
-            eprintln!("overlay: shader compilation failed: {error}: {message}");
+            tracing::error!("overlay: shader compilation failed: {error}: {message}");
         }
         return Err(error);
     }
@@ -989,7 +989,7 @@ fn create_overlay_window() -> Option<HWND> {
     // SAFETY: `window_class` is fully initialized; the class name lives while
     // the class is registered and for the window creation below.
     if unsafe { RegisterClassW(&window_class) } == 0 {
-        eprintln!("overlay: RegisterClassW failed");
+        tracing::error!("overlay: RegisterClassW failed");
         return None;
     }
     // SAFETY: valid class name and instance. The window is a hidden popup
@@ -1032,7 +1032,7 @@ fn create_overlay_window() -> Option<HWND> {
             if let Err(error) =
                 unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
             {
-                eprintln!("overlay: SetLayeredWindowAttributes failed: {error}");
+                tracing::warn!("overlay: SetLayeredWindowAttributes failed: {error}");
             }
             // SAFETY: `hwnd` is our window. The documented `NonRudeHWND`
             // property (value 1) tells Explorer this window must never be
@@ -1045,13 +1045,13 @@ fn create_overlay_window() -> Option<HWND> {
                     windows::core::w!("NonRudeHWND"),
                     Some(HANDLE(std::ptr::dangling_mut::<c_void>())),
                 ) {
-                    eprintln!("overlay: SetPropW(NonRudeHWND) failed: {error}");
+                    tracing::warn!("overlay: SetPropW(NonRudeHWND) failed: {error}");
                 }
             }
             Some(hwnd)
         }
         Err(error) => {
-            eprintln!("overlay: CreateWindowExW failed: {error}");
+            tracing::error!("overlay: CreateWindowExW failed: {error}");
             None
         }
     }
@@ -1165,7 +1165,7 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
     let mut gpu = match GpuOverlay::new(hwnd) {
         Ok(gpu) => gpu,
         Err(error) => {
-            eprintln!("overlay: GPU initialization failed: {error}");
+            tracing::error!("overlay: GPU initialization failed: {error}");
             // SAFETY: the window was created on this thread and has no GPU
             // resources attached yet.
             unsafe {
@@ -1198,7 +1198,7 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
             )
         };
         if wait == WAIT_FAILED {
-            eprintln!("overlay: MsgWaitForMultipleObjects failed");
+            tracing::error!("overlay: MsgWaitForMultipleObjects failed");
             break;
         }
         let directory_changed = !handles.is_empty() && wait == WAIT_OBJECT_0;
@@ -1282,7 +1282,7 @@ fn apply_and_manage_watcher(
         if !already_watching {
             *watcher = path.and_then(DirWatcher::arm);
             if watcher.is_none() {
-                eprintln!("overlay: could not watch the image directory for changes");
+                tracing::warn!("overlay: could not watch the image directory for changes");
                 return;
             }
             // Close the tiny gap between the failed decode and arming the

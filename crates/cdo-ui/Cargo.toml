@@ -8,3 +8,5 @@ publish.workspace = true
 cdo-core.workspace = true
 cdo-platform.workspace = true
 eframe.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 cdo-core.workspace = true
 raw-window-handle.workspace = true
+tracing.workspace = true

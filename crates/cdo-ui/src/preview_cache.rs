@@ -45,7 +45,7 @@ struct DecodeResult {
     path: PathBuf,
     generation: u64,
     want_animation: bool,
-    result: Result<PreviewPayload, String>,
+    result: Result<PreviewPayload, media::MediaError>,
 }
 
 /// Animated GIF preview for Profile Settings: downscaled RGBA frames and the
@@ -64,7 +64,10 @@ struct GifPreview {
 /// evicted first (its GPU texture and animated frames are released).
 const MAX_CACHED_PREVIEWS: usize = 10;
 
-fn decode_preview_payload(path: &Path, want_animation: bool) -> Result<PreviewPayload, String> {
+fn decode_preview_payload(
+    path: &Path,
+    want_animation: bool,
+) -> Result<PreviewPayload, media::MediaError> {
     let preview = media::decode_preview(path)?;
     let animation = if want_animation && gif::looks_like_gif(path) {
         gif::decode_gif_preview(path, gif::PREVIEW_MAX_SIDE)
@@ -121,7 +124,7 @@ impl PreviewCache {
         let jobs = match worker {
             Ok(_) => Some(jobs_tx),
             Err(error) => {
-                eprintln!("images: could not start the preview decoder: {error}");
+                tracing::warn!(%error, "images: could not start the preview decoder");
                 None
             }
         };
@@ -297,7 +300,8 @@ impl PreviewCache {
                     self.evict_oldest(&result.path);
                 }
                 Err(error) => {
-                    eprintln!("image: {}: {error}", result.path.display());
+                    let error = error.to_string();
+                    tracing::warn!(path = %result.path.display(), %error, "image: preview failed");
                     self.errors.insert(result.path, error);
                 }
             }

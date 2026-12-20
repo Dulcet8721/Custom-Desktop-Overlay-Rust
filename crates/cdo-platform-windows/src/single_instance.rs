@@ -222,7 +222,7 @@ mod win {
         let handle = match created {
             Ok(handle) => handle,
             Err(error) => {
-                eprintln!("single instance: CreateMutexW failed: {error}");
+                tracing::error!("single instance: CreateMutexW failed: {error}");
                 return primary(None, class_name);
             }
         };
@@ -240,7 +240,7 @@ mod win {
     fn primary(mutex: Option<MutexHandle>, class_name: &str) -> InstanceStart {
         let listener = ListenerHandle::start(class_name).map(|inner| InstanceListener { inner });
         if listener.is_none() {
-            eprintln!("single instance: could not start the activation listener");
+            tracing::warn!("single instance: could not start the activation listener");
         }
         InstanceStart::Primary {
             guard: InstanceGuard { mutex },
@@ -310,7 +310,7 @@ mod win {
         let hwnd = match created {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                eprintln!("single instance: CreateWindowExW failed: {error}");
+                tracing::error!("single instance: CreateWindowExW failed: {error}");
                 let _ = ready_tx.send(None);
                 return;
             }

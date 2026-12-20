@@ -13,6 +13,14 @@ use crate::ids::{MonitorId, ProfileId};
 
 pub const CONFIG_FILE_NAME: &str = "settings.toml";
 
+/// Error returned when saving the configuration file fails.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// Writing, renaming or backing up the configuration failed.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -285,7 +293,7 @@ fn load_backup(path: &Path, warning: Option<String>) -> LoadOutcome {
     }
 }
 
-pub fn save(path: &Path, config: &AppConfig) -> io::Result<()> {
+pub fn save(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     let text = format_config(config);
 
     if let Some(parent) = path.parent() {
@@ -310,7 +318,7 @@ pub fn save(path: &Path, config: &AppConfig) -> io::Result<()> {
         if backup.exists() {
             let _ = fs::rename(&backup, path);
         }
-        return Err(error);
+        return Err(error.into());
     }
 
     // Keep the last successfully written file as the recovery copy. This makes

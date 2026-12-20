@@ -657,7 +657,7 @@ impl SettingsUi {
     /// pointing at the same logical profile without any index remapping.
     pub(super) fn move_profile(&mut self, from: usize, insert_at: usize) {
         #[cfg(debug_assertions)]
-        eprintln!("profile move: from={from} insert_at={insert_at}");
+        tracing::debug!(from, insert_at, "profile move");
         if from >= self.profiles.len() || insert_at >= self.profiles.len() || from == insert_at {
             return;
         }

@@ -104,7 +104,7 @@ impl App {
         enable_overlay: bool,
         instance_listener: Option<Box<dyn InstanceListener>>,
     ) -> Self {
-        eprintln!("renderer: {renderer}");
+        tracing::info!("renderer: {renderer}");
 
         let window_handle = cc
             .window_handle()
@@ -112,10 +112,10 @@ impl App {
             .map(|handle| NativeWindowHandle::new(handle.as_raw()));
 
         let monitors = platform.list_monitors();
-        eprintln!("monitors: {} detected", monitors.len());
+        tracing::info!(count = monitors.len(), "monitors: detected");
         #[cfg(debug_assertions)]
         for monitor in &monitors {
-            eprintln!("monitor: {}", monitor.label());
+            tracing::debug!(monitor = %monitor.label(), "monitor: detected");
         }
 
         let monitor_watcher = platform.start_monitor_watcher({
@@ -123,7 +123,7 @@ impl App {
             Box::new(move || ctx.request_repaint())
         });
         if monitor_watcher.is_none() {
-            eprintln!("monitors: display-change watcher unavailable; polling instead");
+            tracing::warn!("monitors: display-change watcher unavailable; polling instead");
         }
 
         let dark_theme = config.general.theme != "light";
@@ -140,7 +140,7 @@ impl App {
         let overlay = if enable_overlay {
             let overlay = platform.start_overlay();
             if overlay.is_none() {
-                eprintln!("overlay: could not start the overlay window thread");
+                tracing::warn!("overlay: could not start the overlay window thread");
             }
             overlay
         } else {
@@ -152,7 +152,7 @@ impl App {
             let service =
                 platform.start_hotkey_service(Box::new(move || wake_ctx.request_repaint()));
             if service.is_none() {
-                eprintln!("hotkeys: could not start the global hotkey listener");
+                tracing::warn!("hotkeys: could not start the global hotkey listener");
             }
             service
         } else {
@@ -164,7 +164,7 @@ impl App {
             let service = platform
                 .start_tray_service(Box::new(move || wake_ctx.request_repaint()), dark_theme);
             if service.is_none() {
-                eprintln!("tray: could not start the system tray icon");
+                tracing::warn!("tray: could not start the system tray icon");
             }
             service
         } else {
@@ -176,7 +176,7 @@ impl App {
             let service =
                 platform.start_process_watcher(Box::new(move || wake_ctx.request_repaint()));
             if service.is_none() {
-                eprintln!("process watcher: could not start the foreground listener");
+                tracing::warn!("process watcher: could not start the foreground listener");
             }
             service
         } else {
@@ -246,7 +246,7 @@ impl App {
                 wake.request_repaint();
             });
         if let Err(error) = spawned {
-            eprintln!("image dialog: could not start the dialog thread: {error}");
+            tracing::error!("image dialog: could not start the dialog thread: {error}");
             return;
         }
         self.image_dialog = Some((profile_id, rx));
@@ -286,7 +286,7 @@ impl App {
                 wake.request_repaint();
             });
         if let Err(error) = spawned {
-            eprintln!("exe dialog: could not start the dialog thread: {error}");
+            tracing::error!("exe dialog: could not start the dialog thread: {error}");
             return;
         }
         self.exe_dialog = Some((profile_id, rx));
@@ -329,7 +329,7 @@ impl App {
                 wake.request_repaint();
             });
         if let Err(error) = spawned {
-            eprintln!("process list: could not start the worker thread: {error}");
+            tracing::error!("process list: could not start the worker thread: {error}");
             return;
         }
         self.process_dialog = Some((profile_id, rx));
@@ -680,7 +680,7 @@ impl eframe::App for App {
             && self.last_monitor_refresh.elapsed() >= MONITOR_REFRESH_INTERVAL;
         #[cfg(debug_assertions)]
         if monitor_event {
-            eprintln!("monitors: display-change event received");
+            tracing::debug!("monitors: display-change event received");
         }
         if monitor_event || fallback_due {
             self.refresh_monitors();
@@ -696,9 +696,11 @@ impl eframe::App for App {
         self.frame_cap.set_refresh(refresh_hz);
         #[cfg(debug_assertions)]
         if old_hz != self.frame_cap.hz() {
-            eprintln!(
-                "frame cap: {old_hz} -> {} Hz (monitor {refresh_hz:?})",
-                self.frame_cap.hz()
+            tracing::debug!(
+                old_hz,
+                new_hz = self.frame_cap.hz(),
+                ?refresh_hz,
+                "frame cap changed"
             );
         }
         self.frame_cap.wait();

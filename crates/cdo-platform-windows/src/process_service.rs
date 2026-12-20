@@ -322,7 +322,7 @@ mod win {
             }
         });
         if outcome.is_err() {
-            eprintln!("process watcher: foreground hook callback panicked");
+            tracing::error!("process watcher: foreground hook callback panicked");
         }
     }
 
@@ -371,7 +371,7 @@ mod win {
         let hwnd = match created {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                eprintln!("process watcher: CreateWindowExW failed: {error}");
+                tracing::error!("process watcher: CreateWindowExW failed: {error}");
                 let _ = ready_tx.send(None);
                 return;
             }
@@ -391,7 +391,7 @@ mod win {
             )
         };
         if hook.0.is_null() {
-            eprintln!("process watcher: SetWinEventHook failed");
+            tracing::error!("process watcher: SetWinEventHook failed");
             // SAFETY: window is ours on this thread.
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -563,7 +563,7 @@ mod win {
             emit_window_changed();
         });
         if outcome.is_err() {
-            eprintln!("window watcher: object hook callback panicked");
+            tracing::error!("window watcher: object hook callback panicked");
         }
     }
 
@@ -615,7 +615,7 @@ mod win {
         let hwnd = match created {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                eprintln!("window watcher: CreateWindowExW failed: {error}");
+                tracing::error!("window watcher: CreateWindowExW failed: {error}");
                 let _ = ready_tx.send(None);
                 return;
             }
@@ -635,7 +635,7 @@ mod win {
             )
         };
         if hook.0.is_null() {
-            eprintln!("window watcher: SetWinEventHook failed");
+            tracing::error!("window watcher: SetWinEventHook failed");
             // SAFETY: window is ours on this thread.
             unsafe {
                 let _ = DestroyWindow(hwnd);
@@ -740,7 +740,7 @@ mod win {
             }
         }));
         if outcome.is_err() {
-            eprintln!("process list: EnumWindows callback panicked");
+            tracing::error!("process list: EnumWindows callback panicked");
         }
         // Keep enumerating even after a bad window; the context stays valid.
         BOOL(1)

@@ -98,7 +98,7 @@ impl InstanceListener for FakeListener {
 impl Platform for FakePlatform {
     fn show_error(&self, message: &str) {
         self.errors.fetch_add(1, Ordering::SeqCst);
-        eprintln!("{message}");
+        tracing::warn!("{message}");
     }
 
     fn choose_image_file(&self) -> Option<PathBuf> {

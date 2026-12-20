@@ -438,9 +438,9 @@ impl SettingsUi {
         }
         self.monitor_selection =
             cdo_platform::remap_index(&old, &self.monitors, self.monitor_selection);
-        eprintln!(
-            "monitors: configuration changed, {} display(s)",
-            self.monitors.len()
+        tracing::debug!(
+            count = self.monitors.len(),
+            "monitors: configuration changed"
         );
     }
 
@@ -642,7 +642,9 @@ impl SettingsUi {
         let config = self.config_snapshot();
         match config::save(&path, &config) {
             Ok(()) => self.config_saved = true,
-            Err(error) => eprintln!("failed to save {}: {error}", path.display()),
+            Err(error) => {
+                tracing::error!(path = %path.display(), %error, "failed to save configuration")
+            }
         }
     }
 

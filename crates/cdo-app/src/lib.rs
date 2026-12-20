@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 mod app;
 mod crash;
+mod logging;
 
 pub use app::App;
 use cdo_core::config::{self, AppConfig};
@@ -52,6 +53,14 @@ enum RendererChoice {
     Wgpu(WgpuBackend),
 }
 
+/// Errors raised while creating the eframe application after the window exists.
+#[derive(Debug, thiserror::Error)]
+enum AppInitError {
+    /// wgpu fell back to a software adapter, which is too slow for the UI.
+    #[error("wgpu selected a software adapter")]
+    SoftwareAdapter,
+}
+
 impl RendererChoice {
     fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
@@ -71,15 +80,15 @@ impl RendererChoice {
             "wgpu" => match WgpuBackend::parse(&config.backend) {
                 Some(backend) => Self::Wgpu(backend),
                 None => {
-                    eprintln!(
-                        "config: unknown wgpu backend '{}', using auto",
-                        config.backend
+                    tracing::warn!(
+                        backend = %config.backend,
+                        "config: unknown wgpu backend, using auto"
                     );
                     Self::Wgpu(WgpuBackend::Auto)
                 }
             },
             other => {
-                eprintln!("config: unknown renderer '{other}', using glow");
+                tracing::warn!(renderer = %other, "config: unknown renderer, using glow");
                 Self::Glow
             }
         }
@@ -194,10 +203,11 @@ fn build_app(
 ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
     config.renderer = choice.to_config();
     if let Err(error) = config::save(&config_path, &config) {
-        eprintln!(
-            "failed to persist renderer '{}' to {}: {error}",
-            choice.as_str(),
-            config_path.display()
+        tracing::error!(
+            renderer = choice.as_str(),
+            path = %config_path.display(),
+            %error,
+            "failed to persist renderer"
         );
     }
 
@@ -271,7 +281,7 @@ fn run_wgpu(
             if let Some(info) = &adapter_info
                 && info.device_type == eframe::wgpu::DeviceType::Cpu
             {
-                return Err(std::io::Error::other("wgpu selected a software adapter").into());
+                return Err(AppInitError::SoftwareAdapter.into());
             }
 
             let renderer = adapter_info
@@ -313,6 +323,7 @@ fn relaunch_with_plan(plan: &[RendererChoice]) -> eframe::Result {
 /// Run the application with the platform implementation chosen by the
 /// composition-root binary.
 pub fn run(platform: PlatformHandle) -> eframe::Result {
+    logging::init();
     crash::install_panic_hook();
 
     let (instance_guard, mut instance_listener) = match platform.start_single_instance() {
@@ -323,7 +334,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
     let config_path = config::default_path();
     let loaded = config::load(&config_path);
     if let Some(warning) = &loaded.warning {
-        eprintln!("config: {warning}");
+        tracing::warn!(%warning, "config");
     }
 
     let config = loaded.config;
@@ -358,19 +369,17 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
     match result {
         Ok(()) => Ok(()),
         Err(error) => {
-            eprintln!("renderer '{}' failed: {error}", current.as_str());
+            tracing::error!(renderer = current.as_str(), %error, "renderer failed");
             if !remaining.is_empty() {
                 // The fallback relaunch is a fresh primary instance, so release
                 // our single-instance listener and mutex before spawning it.
                 drop(instance_listener.take());
                 drop(instance_guard);
-                eprintln!(
-                    "trying fallback renderer '{}'",
-                    remaining
-                        .first()
-                        .map(|choice| choice.as_str())
-                        .unwrap_or("-")
-                );
+                let fallback = remaining
+                    .first()
+                    .map(|choice| choice.as_str())
+                    .unwrap_or("-");
+                tracing::warn!(renderer = fallback, "trying fallback renderer");
                 return relaunch_with_plan(remaining);
             }
 

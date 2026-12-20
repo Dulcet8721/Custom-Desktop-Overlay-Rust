@@ -236,11 +236,11 @@ fn capture_maps_egui_keys_to_canonical_shortcuts() {
     // Plain letters/digits/punctuation need a modifier.
     assert_eq!(
         captured_shortcut(egui::Key::H, egui::Modifiers::default()),
-        Err("Add Ctrl, Alt or Shift")
+        Err(CaptureShortcutError::MissingModifier)
     );
     assert_eq!(
         captured_shortcut(egui::Key::Num1, egui::Modifiers::default()),
-        Err("Add Ctrl, Alt or Shift")
+        Err(CaptureShortcutError::MissingModifier)
     );
     // Keys outside the supported set are rejected with an explanation.
     assert!(captured_shortcut(egui::Key::Copy, egui::Modifiers::ALT).is_err());
@@ -309,7 +309,10 @@ fn capture_input_uses_physical_keys_and_punctuation() {
             Some(egui::Key::Backtick),
             egui::Modifiers::default(),
         )]),
-        (CaptureInput::Invalid("Add Ctrl, Alt or Shift"), 0)
+        (
+            CaptureInput::Invalid(CaptureShortcutError::MissingModifier),
+            0
+        )
     );
 }
 
@@ -368,7 +371,10 @@ fn capture_input_swallows_keys_and_handles_pointer() {
             vec![key_event(egui::Key::H, egui::Modifiers::default())],
             None,
         ),
-        (CaptureInput::Invalid("Add Ctrl, Alt or Shift"), 0)
+        (
+            CaptureInput::Invalid(CaptureShortcutError::MissingModifier),
+            0
+        )
     );
 
     let pointer = |pos, button| egui::Event::PointerButton {

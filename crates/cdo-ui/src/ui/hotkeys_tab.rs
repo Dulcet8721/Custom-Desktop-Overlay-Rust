@@ -19,12 +19,23 @@ pub(super) struct HotkeyRowResponse {
     pub(super) key_rect: Option<Rect>,
 }
 
+/// Reason a captured key combination cannot be used as a global shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum CaptureShortcutError {
+    /// The pressed key is outside the supported hotkey key set.
+    #[error("Use A–Z, 0–9, F1–F24, Tab/arrows or punctuation")]
+    UnsupportedKey,
+    /// A plain key without Ctrl, Alt or Shift would steal normal typing.
+    #[error("Add Ctrl, Alt or Shift")]
+    MissingModifier,
+}
+
 /// Result of looking at one frame of keyboard/pointer input while capturing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum CaptureInput {
     None,
     Cancel,
-    Invalid(&'static str),
+    Invalid(CaptureShortcutError),
     Captured(String),
 }
 
@@ -107,9 +118,9 @@ pub(super) fn key_code_from_egui(key: egui::Key) -> Option<hotkeys::KeyCode> {
 pub(super) fn captured_shortcut(
     key: egui::Key,
     modifiers: egui::Modifiers,
-) -> Result<String, &'static str> {
+) -> Result<String, CaptureShortcutError> {
     let Some(key_code) = key_code_from_egui(key) else {
-        return Err("Use A–Z, 0–9, F1–F24, Tab/arrows or punctuation");
+        return Err(CaptureShortcutError::UnsupportedKey);
     };
     let parsed = hotkeys::ParsedHotkey {
         ctrl: modifiers.ctrl,
@@ -121,7 +132,7 @@ pub(super) fn captured_shortcut(
     if parsed.is_valid() {
         Ok(parsed.format())
     } else {
-        Err("Add Ctrl, Alt or Shift")
+        Err(CaptureShortcutError::MissingModifier)
     }
 }
 
@@ -587,8 +598,8 @@ impl SettingsUi {
         match outcome {
             CaptureInput::None => {}
             CaptureInput::Cancel => self.cancel_hotkey_capture(),
-            CaptureInput::Invalid(message) => {
-                self.hotkey_capture_error = Some(message.to_owned());
+            CaptureInput::Invalid(error) => {
+                self.hotkey_capture_error = Some(error.to_string());
             }
             CaptureInput::Captured(shortcut) => {
                 if let Some(owner) = self.hotkey_owner_of(slot, &shortcut) {

@@ -59,44 +59,145 @@ pub struct DecodedPreview {
     pub rgba: Vec<u8>,
 }
 
-/// Short, human-readable text for the common file errors; anything else keeps
-/// the technical details.
-fn describe_io_error(error: &io::Error) -> String {
+/// Error returned when probing or decoding an image or GIF.
+#[derive(Debug, thiserror::Error)]
+pub enum MediaError {
+    /// The file does not exist.
+    #[error("file not found")]
+    NotFound,
+    /// Reading the file was denied by the OS.
+    #[error("access denied")]
+    AccessDenied,
+    /// Another I/O error while reading the file.
+    #[error("cannot read file: {0}")]
+    Io(String),
+    /// The path exists but is not a regular file.
+    #[error("path is not a file")]
+    NotAFile,
+    /// The file has zero bytes.
+    #[error("file is empty")]
+    EmptyFile,
+    /// The file exceeds [`MAX_FILE_BYTES`].
+    #[error("file is too large ({size}), limit is {limit}")]
+    TooLarge {
+        /// Human-readable actual size.
+        size: String,
+        /// Human-readable limit.
+        limit: String,
+    },
+    /// The image container format could not be detected.
+    #[error("cannot detect image format: {0}")]
+    DetectFormat(String),
+    /// The image format is not recognized.
+    #[error("unknown image format")]
+    UnknownFormat,
+    /// The image format is not PNG, JPEG or GIF.
+    #[error("unsupported image format: {0} (only PNG, JPEG and GIF are supported)")]
+    UnsupportedFormat(String),
+    /// Image dimensions could not be read from the header.
+    #[error("cannot read image dimensions: {0}")]
+    ReadDimensions(String),
+    /// The file grew past the limit between probing and reading.
+    #[error("file changed while it was being read")]
+    FileChanged,
+    /// The image decoder rejected the file.
+    #[error("cannot decode image: {0}")]
+    Decode(String),
+    /// Width or height is zero.
+    #[error("image has zero size")]
+    ZeroSize,
+    /// One side exceeds [`MAX_DIMENSION`].
+    #[error("image is too large: {width}×{height} (max side {max})")]
+    TooLargeSide {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Maximum allowed side length.
+        max: u32,
+    },
+    /// Total pixel count exceeds [`MAX_PIXELS`].
+    #[error("image is too large: {width}×{height} ({megapixels} megapixels, limit {limit})")]
+    TooManyPixels {
+        /// Image width in pixels.
+        width: u32,
+        /// Image height in pixels.
+        height: u32,
+        /// Total pixels in megapixels (rounded down).
+        megapixels: u64,
+        /// Limit in megapixels.
+        limit: u64,
+    },
+    /// The GIF container could not be decoded.
+    #[error("cannot decode GIF: {0}")]
+    GifDecode(String),
+    /// A GIF frame could not be decoded.
+    #[error("cannot decode GIF frames: {0}")]
+    GifFrameDecode(String),
+    /// The GIF contains no frames.
+    #[error("GIF has no frames")]
+    GifNoFrames,
+    /// The GIF exceeds [`crate::gif::MAX_GIF_FRAMES`].
+    #[error("GIF has too many frames ({count}), limit is {limit}")]
+    GifTooManyFrames {
+        /// Number of frames in the file.
+        count: usize,
+        /// Maximum number of frames.
+        limit: usize,
+    },
+    /// The decoded GIF exceeds [`crate::gif::MAX_GIF_TOTAL_PIXELS`].
+    #[error(
+        "animated GIF is too large ({frames} frames of {width}×{height}), limit is {limit} megapixels total"
+    )]
+    GifTooLarge {
+        /// Number of frames in the file.
+        frames: usize,
+        /// Canvas width in pixels.
+        width: u32,
+        /// Canvas height in pixels.
+        height: u32,
+        /// Limit in megapixels.
+        limit: u64,
+    },
+    /// GIF frames have different canvas dimensions.
+    #[error("GIF frames have inconsistent dimensions")]
+    GifInconsistentDimensions,
+}
+
+/// Convert an I/O error to a short, human-readable media error.
+fn map_io_error(error: io::Error) -> MediaError {
     match error.kind() {
-        io::ErrorKind::NotFound => "file not found".to_owned(),
-        io::ErrorKind::PermissionDenied => "access denied".to_owned(),
-        _ => format!("cannot read file: {error}"),
+        io::ErrorKind::NotFound => MediaError::NotFound,
+        io::ErrorKind::PermissionDenied => MediaError::AccessDenied,
+        _ => MediaError::Io(error.to_string()),
     }
 }
 
 /// Read only the header: cheap enough to run before accepting a file.
-pub fn probe(path: &Path) -> Result<ImageInfo, String> {
-    let metadata = fs::metadata(path).map_err(|error| describe_io_error(&error))?;
+pub fn probe(path: &Path) -> Result<ImageInfo, MediaError> {
+    let metadata = fs::metadata(path).map_err(map_io_error)?;
     if !metadata.is_file() {
-        return Err("path is not a file".to_owned());
+        return Err(MediaError::NotAFile);
     }
     if metadata.len() == 0 {
-        return Err("file is empty".to_owned());
+        return Err(MediaError::EmptyFile);
     }
     if metadata.len() > MAX_FILE_BYTES {
-        return Err(format!(
-            "file is too large ({}), limit is {}",
-            human_size(metadata.len()),
-            human_size(MAX_FILE_BYTES)
-        ));
+        return Err(MediaError::TooLarge {
+            size: human_size(metadata.len()),
+            limit: human_size(MAX_FILE_BYTES),
+        });
     }
 
     let reader = ImageReader::open(path)
-        .map_err(|error| describe_io_error(&error))?
+        .map_err(map_io_error)?
         .with_guessed_format()
-        .map_err(|error| format!("cannot detect image format: {error}"))?;
-    let format = reader
-        .format()
-        .ok_or_else(|| "unknown image format".to_owned())?;
+        .map_err(|error| MediaError::DetectFormat(error.to_string()))?;
+    let format = reader.format().ok_or(MediaError::UnknownFormat)?;
     validate_format(format)?;
     let (width, height) = reader
         .into_dimensions()
-        .map_err(|error| format!("cannot read image dimensions: {error}"))?;
+        .map_err(|error| MediaError::ReadDimensions(error.to_string()))?;
     validate_dimensions(width, height)?;
 
     Ok(ImageInfo {
@@ -110,21 +211,21 @@ pub fn probe(path: &Path) -> Result<ImageInfo, String> {
 
 /// Read a whole image file into memory, enforcing the size limit. The handle
 /// is closed right after the read, so the file can be renamed or replaced.
-pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
-    let bytes = fs::read(path).map_err(|error| describe_io_error(&error))?;
+pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>, MediaError> {
+    let bytes = fs::read(path).map_err(map_io_error)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
-        return Err("file changed while it was being read".to_owned());
+        return Err(MediaError::FileChanged);
     }
     Ok(bytes)
 }
 
-fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), String> {
+fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), MediaError> {
     let info = probe(path)?;
     let bytes = read_limited(path)?;
 
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|error| format!("cannot detect image format: {error}"))?;
+        .map_err(|error| MediaError::DetectFormat(error.to_string()))?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
@@ -136,7 +237,7 @@ fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), String> {
     reader.limits(limits);
     let decoded = reader
         .decode()
-        .map_err(|error| format!("cannot decode image: {error}"))?;
+        .map_err(|error| MediaError::Decode(error.to_string()))?;
     let width = decoded.width();
     let height = decoded.height();
     validate_dimensions(width, height)?;
@@ -156,7 +257,7 @@ fn decode_rgba8(path: &Path) -> Result<(ImageInfo, image::RgbaImage), String> {
 /// Decode the whole image into RGBA8 after validating format, size and
 /// pixel limits. The file is read fully into memory and closed immediately,
 /// so the image can be renamed or replaced on disk while the app is running.
-pub fn decode_preview(path: &Path) -> Result<DecodedPreview, String> {
+pub fn decode_preview(path: &Path) -> Result<DecodedPreview, MediaError> {
     let (info, rgba) = decode_rgba8(path)?;
     let (width, height) = preview_dimensions(info.width, info.height);
     let rgba = if width == info.width && height == info.height {
@@ -172,7 +273,7 @@ pub fn decode_preview(path: &Path) -> Result<DecodedPreview, String> {
     })
 }
 
-pub fn decode_full(path: &Path) -> Result<image::RgbaImage, String> {
+pub fn decode_full(path: &Path) -> Result<image::RgbaImage, MediaError> {
     Ok(decode_rgba8(path)?.1)
 }
 
@@ -185,17 +286,14 @@ pub enum OverlaySource {
 
 /// Decode `path` for the overlay. GIFs with more than one frame are returned
 /// as an animation; static GIFs and other formats as one RGBA image.
-pub fn load_overlay_source(path: &Path) -> Result<OverlaySource, String> {
+pub fn load_overlay_source(path: &Path) -> Result<OverlaySource, MediaError> {
     if crate::gif::looks_like_gif(path) {
         let gif = crate::gif::decode_gif(path)?;
         if gif.is_animated() {
             return Ok(OverlaySource::Animated(gif));
         }
         let mut gif = gif;
-        let frame = gif
-            .frames
-            .pop()
-            .ok_or_else(|| "GIF has no frames".to_owned())?;
+        let frame = gif.frames.pop().ok_or(MediaError::GifNoFrames)?;
         return Ok(OverlaySource::Static(frame.rgba));
     }
     decode_full(path).map(OverlaySource::Static)
@@ -231,32 +329,32 @@ pub fn human_size(bytes: u64) -> String {
     }
 }
 
-fn validate_format(format: ImageFormat) -> Result<(), String> {
+fn validate_format(format: ImageFormat) -> Result<(), MediaError> {
     match format {
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif => Ok(()),
-        other => Err(format!(
-            "unsupported image format: {} (only PNG, JPEG and GIF are supported)",
-            format_name(other)
-        )),
+        other => Err(MediaError::UnsupportedFormat(format_name(other).to_owned())),
     }
 }
 
-fn validate_dimensions(width: u32, height: u32) -> Result<(), String> {
+fn validate_dimensions(width: u32, height: u32) -> Result<(), MediaError> {
     if width == 0 || height == 0 {
-        return Err("image has zero size".to_owned());
+        return Err(MediaError::ZeroSize);
     }
     if width > MAX_DIMENSION || height > MAX_DIMENSION {
-        return Err(format!(
-            "image is too large: {width}×{height} (max side {MAX_DIMENSION})"
-        ));
+        return Err(MediaError::TooLargeSide {
+            width,
+            height,
+            max: MAX_DIMENSION,
+        });
     }
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if pixels > MAX_PIXELS {
-        return Err(format!(
-            "image is too large: {width}×{height} ({} megapixels, limit {})",
-            pixels / 1_000_000,
-            MAX_PIXELS / 1_000_000
-        ));
+        return Err(MediaError::TooManyPixels {
+            width,
+            height,
+            megapixels: pixels / 1_000_000,
+            limit: MAX_PIXELS / 1_000_000,
+        });
     }
     Ok(())
 }
@@ -363,8 +461,11 @@ mod tests {
     fn missing_file_reports_plain_error() {
         let path = temp_path("missing");
         let _ = fs::remove_file(&path);
-        assert_eq!(probe(&path).unwrap_err(), "file not found");
-        assert_eq!(decode_full(&path).err().as_deref(), Some("file not found"));
+        assert_eq!(probe(&path).unwrap_err().to_string(), "file not found");
+        assert_eq!(
+            decode_full(&path).err().map(|error| error.to_string()),
+            Some("file not found".to_owned())
+        );
     }
 
     #[test]

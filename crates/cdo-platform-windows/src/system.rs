@@ -27,7 +27,7 @@ pub fn show_error(message: &str) {
 
 #[cfg(not(windows))]
 pub fn show_error(message: &str) {
-    eprintln!("{message}");
+    tracing::warn!("{message}");
 }
 
 /// Readable GL_RENDERER name for logs. Kept in the platform module so the
@@ -107,7 +107,7 @@ fn set_dwm_cloak(window: raw_window_handle::RawWindowHandle, cloaked: bool) {
         )
     };
     if let Err(error) = result {
-        eprintln!("window cloak: {error}");
+        tracing::warn!("window cloak: {error}");
     }
 }
 
@@ -117,7 +117,7 @@ pub fn reveal_in_file_manager(path: &Path) {
     {
         let argument = format!("/select,{}", path.display());
         if let Err(error) = std::process::Command::new("explorer").arg(argument).spawn() {
-            eprintln!("failed to open {}: {error}", path.display());
+            tracing::warn!("failed to open {}: {error}", path.display());
         }
     }
 

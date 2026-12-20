@@ -18,6 +18,9 @@ eframe = { version = "0.38.0", features = ["glow"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 rfd = { version = "0.18", default-features = false }
 raw-window-handle = "0.6"

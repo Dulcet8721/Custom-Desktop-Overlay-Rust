@@ -312,7 +312,7 @@ mod win {
         } {
             Ok(icon) => Some(icon),
             Err(error) => {
-                eprintln!("tray: CreateIconFromResourceEx failed: {error}");
+                tracing::error!("tray: CreateIconFromResourceEx failed: {error}");
                 None
             }
         }
@@ -482,7 +482,7 @@ mod win {
         let hwnd = match created {
             Ok(hwnd) => hwnd,
             Err(error) => {
-                eprintln!("tray: CreateWindowExW failed: {error}");
+                tracing::error!("tray: CreateWindowExW failed: {error}");
                 let _ = ready_tx.send(None);
                 return;
             }
@@ -516,7 +516,7 @@ mod win {
         // SAFETY: `nid` is a valid NOTIFYICONDATAW pointing at our hidden
         // window; the icon is added to the current user's taskbar.
         if !unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool() {
-            eprintln!("tray: Shell_NotifyIconW(NIM_ADD) failed");
+            tracing::error!("tray: Shell_NotifyIconW(NIM_ADD) failed");
             let state = TRAY_STATE.with(|cell| cell.borrow_mut().take());
             if let Some(state) = state {
                 // SAFETY: icon was created by CreateIconFromResourceEx.
