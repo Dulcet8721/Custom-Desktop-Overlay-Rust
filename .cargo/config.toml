@@ -1,0 +1,4 @@
+[target.x86_64-pc-windows-msvc]
+# Статический CRT: один exe без Visual C++ Redistributable.
+# Системные DLL (user32, d3d11, d2d1, dcomp) всё равно остаются динамическими.
+rustflags = ["-C", "target-feature=+crt-static"]

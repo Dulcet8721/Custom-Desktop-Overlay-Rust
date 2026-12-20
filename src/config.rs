@@ -1,0 +1,700 @@
+//! Human-editable application configuration.
+//!
+//! The file lives next to the executable and is written atomically on exit
+//! (plus once at startup to persist the renderer that actually works).
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const CONFIG_FILE_NAME: &str = "settings.toml";
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub renderer: RendererConfig,
+    pub window: WindowConfig,
+    pub profiles: ProfilesConfig,
+    pub hotkey: HotkeysConfig,
+    pub general: GeneralConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct RendererConfig {
+    /// `glow` or `wgpu`.
+    pub api: String,
+    /// `auto`, `dx12`, `vulkan`, `gl` or `metal`. Used by wgpu.
+    pub backend: String,
+}
+
+/// Saved settings-window position (top-left in logical screen coordinates).
+/// Both values are omitted until the window has actually been placed.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct WindowConfig {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+impl WindowConfig {
+    pub fn position(&self) -> Option<(i32, i32)> {
+        Some((self.x?, self.y?))
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProfilesConfig {
+    pub active: Option<u64>,
+    #[serde(rename = "profile")]
+    pub profiles: Vec<ProfileConfig>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct ProfileConfig {
+    pub id: u64,
+    pub name: String,
+    pub image: Option<String>,
+    pub process: Option<String>,
+    /// Stable monitor id in short config form: `"DISPLAY1"` for `\\.\DISPLAY1`.
+    /// A missing or unknown monitor falls back to the first detected monitor.
+    pub monitor: Option<String>,
+    pub offset_x: i32,
+    pub offset_y: i32,
+    pub scale: f32,
+}
+
+/// Strip the Win32 GDI prefix from `\\.\DISPLAY1` and keep the short form
+/// `DISPLAY1` stored in `settings.toml`.
+pub fn short_monitor_id(id: &str) -> String {
+    id.trim()
+        .strip_prefix(r"\\.\")
+        .unwrap_or_else(|| id.trim())
+        .to_owned()
+}
+
+/// Clamp scale to 0.00–2.00 and round to the UI's 0.01 step. Non-finite
+/// values fall back to 1.0.
+pub fn normalize_scale(value: f32) -> f32 {
+    if value.is_finite() {
+        (value.clamp(0.0, 2.0) * 100.0).round() / 100.0
+    } else {
+        1.0
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct HotkeysConfig {
+    #[serde(rename = "global")]
+    pub global: Vec<GlobalHotkeyConfig>,
+    #[serde(rename = "profile")]
+    pub profiles: Vec<ProfileHotkeyConfig>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GlobalHotkeyConfig {
+    pub id: String,
+    pub key: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ProfileHotkeyConfig {
+    pub profile_id: u64,
+    pub key: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// `dark` or `light`.
+    pub theme: String,
+    pub auto_switch_profiles: bool,
+    pub fallback_mode: String,
+    pub fallback_profile: Option<u64>,
+    /// Master switch for previews in the profile list and Profile Settings.
+    pub previews: bool,
+    /// Animate GIF previews in Profile Settings (child of `previews`).
+    pub animate_gif_previews: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self::first_run()
+    }
+}
+
+impl AppConfig {
+    pub fn first_run() -> Self {
+        Self {
+            renderer: RendererConfig::default(),
+            window: WindowConfig::default(),
+            profiles: ProfilesConfig::default(),
+            hotkey: HotkeysConfig::default(),
+            general: GeneralConfig::default(),
+        }
+    }
+}
+
+impl Default for RendererConfig {
+    fn default() -> Self {
+        Self {
+            api: "glow".to_owned(),
+            backend: "auto".to_owned(),
+        }
+    }
+}
+
+impl Default for ProfileConfig {
+    fn default() -> Self {
+        Self {
+            id: 1,
+            name: "Profile".to_owned(),
+            image: None,
+            process: None,
+            monitor: None,
+            offset_x: 0,
+            offset_y: 0,
+            scale: 1.0,
+        }
+    }
+}
+
+impl Default for HotkeysConfig {
+    fn default() -> Self {
+        Self {
+            global: vec![
+                GlobalHotkeyConfig {
+                    id: "toggle_overlay".to_owned(),
+                    key: "Alt+H".to_owned(),
+                    enabled: true,
+                },
+                GlobalHotkeyConfig {
+                    id: "toggle_settings_window".to_owned(),
+                    key: "Alt+S".to_owned(),
+                    enabled: true,
+                },
+                GlobalHotkeyConfig {
+                    id: "next_profile".to_owned(),
+                    key: "Alt+N".to_owned(),
+                    enabled: true,
+                },
+                GlobalHotkeyConfig {
+                    id: "quit".to_owned(),
+                    key: "Alt+Q".to_owned(),
+                    enabled: true,
+                },
+            ],
+            profiles: Vec::new(),
+        }
+    }
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_owned(),
+            auto_switch_profiles: true,
+            fallback_mode: "do_nothing".to_owned(),
+            fallback_profile: None,
+            previews: true,
+            animate_gif_previews: true,
+        }
+    }
+}
+
+pub struct LoadOutcome {
+    pub config: AppConfig,
+    pub warning: Option<String>,
+}
+
+pub fn default_path() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(CONFIG_FILE_NAME)))
+        .unwrap_or_else(|| PathBuf::from(CONFIG_FILE_NAME))
+}
+
+pub fn load(path: &Path) -> LoadOutcome {
+    let backup = backup_path(path);
+
+    if path.exists() {
+        match fs::read_to_string(path) {
+            Ok(text) => match toml::from_str::<AppConfig>(&text) {
+                Ok(config) => {
+                    return LoadOutcome {
+                        config,
+                        warning: None,
+                    };
+                }
+                Err(error) => {
+                    move_corrupt(path);
+                    let warning = format!(
+                        "configuration {} is invalid: {error}; trying backup",
+                        path.display()
+                    );
+                    return load_backup(&backup, Some(warning));
+                }
+            },
+            Err(error) => {
+                let warning = format!(
+                    "configuration {} could not be read: {error}; trying backup",
+                    path.display()
+                );
+                return load_backup(&backup, Some(warning));
+            }
+        }
+    }
+
+    if backup.exists() {
+        return load_backup(
+            &backup,
+            Some(format!(
+                "configuration {} is missing; using backup",
+                path.display()
+            )),
+        );
+    }
+
+    LoadOutcome {
+        config: AppConfig::first_run(),
+        warning: None,
+    }
+}
+
+fn load_backup(path: &Path, warning: Option<String>) -> LoadOutcome {
+    if let Ok(text) = fs::read_to_string(path)
+        && let Ok(config) = toml::from_str::<AppConfig>(&text)
+    {
+        return LoadOutcome { config, warning };
+    }
+
+    LoadOutcome {
+        config: AppConfig::first_run(),
+        warning,
+    }
+}
+
+pub fn save(path: &Path, config: &AppConfig) -> io::Result<()> {
+    let text = format_config(config);
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    let tmp = temp_path(path);
+    let backup = backup_path(path);
+
+    {
+        let mut file = File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+    }
+
+    if path.exists() {
+        let _ = fs::remove_file(&backup);
+        fs::rename(path, &backup)?;
+    }
+
+    if let Err(error) = fs::rename(&tmp, path) {
+        if backup.exists() {
+            let _ = fs::rename(&backup, path);
+        }
+        return Err(error);
+    }
+
+    // Keep the last successfully written file as the recovery copy. This makes
+    // a manually corrupted primary recover to the latest saved state, not to
+    // the previous save.
+    let _ = fs::copy(path, &backup);
+
+    Ok(())
+}
+
+fn move_corrupt(path: &Path) {
+    let corrupt = corrupt_path(path);
+    let _ = fs::remove_file(&corrupt);
+    let _ = fs::rename(path, corrupt);
+}
+
+fn temp_path(path: &Path) -> PathBuf {
+    path.with_extension("toml.tmp")
+}
+
+fn backup_path(path: &Path) -> PathBuf {
+    path.with_extension("toml.bak")
+}
+
+fn corrupt_path(path: &Path) -> PathBuf {
+    path.with_extension("toml.corrupt")
+}
+
+/// Emit a stable, hand-editable TOML file: every string is a basic
+/// double-quoted string, scale uses at most two decimals, and only one
+/// canonical monitor field is written per profile.
+pub fn format_config(config: &AppConfig) -> String {
+    let mut out = String::new();
+
+    out.push_str("[renderer]\n");
+    key_string(&mut out, "api", &config.renderer.api);
+    key_string(&mut out, "backend", &config.renderer.backend);
+
+    if let Some((x, y)) = config.window.position() {
+        out.push_str("\n[window]\n");
+        key_int(&mut out, "x", i64::from(x));
+        key_int(&mut out, "y", i64::from(y));
+    }
+
+    out.push_str("\n[profiles]\n");
+    if let Some(active) = config.profiles.active {
+        key_int(&mut out, "active", active as i64);
+    }
+    for profile in &config.profiles.profiles {
+        out.push_str("\n[[profiles.profile]]\n");
+        key_int(&mut out, "id", profile.id as i64);
+        key_string(&mut out, "name", &profile.name);
+        if let Some(image) = &profile.image {
+            key_string(&mut out, "image", image);
+        }
+        if let Some(process) = &profile.process {
+            key_string(&mut out, "process", process);
+        }
+        if let Some(monitor) = &profile.monitor {
+            key_string(&mut out, "monitor", monitor);
+        }
+        key_int(&mut out, "offset_x", i64::from(profile.offset_x));
+        key_int(&mut out, "offset_y", i64::from(profile.offset_y));
+        key_raw(&mut out, "scale", &format_scale(profile.scale));
+    }
+
+    for hotkey in &config.hotkey.global {
+        out.push_str("\n[[hotkey.global]]\n");
+        key_string(&mut out, "id", &hotkey.id);
+        key_string(&mut out, "key", &hotkey.key);
+        key_bool(&mut out, "enabled", hotkey.enabled);
+    }
+    for hotkey in &config.hotkey.profiles {
+        out.push_str("\n[[hotkey.profile]]\n");
+        key_int(&mut out, "profile_id", hotkey.profile_id as i64);
+        key_string(&mut out, "key", &hotkey.key);
+        key_bool(&mut out, "enabled", hotkey.enabled);
+    }
+
+    out.push_str("\n[general]\n");
+    key_string(&mut out, "theme", &config.general.theme);
+    key_bool(
+        &mut out,
+        "auto_switch_profiles",
+        config.general.auto_switch_profiles,
+    );
+    key_string(&mut out, "fallback_mode", &config.general.fallback_mode);
+    if let Some(profile) = config.general.fallback_profile {
+        key_int(&mut out, "fallback_profile", profile as i64);
+    }
+    key_bool(&mut out, "previews", config.general.previews);
+    key_bool(
+        &mut out,
+        "animate_gif_previews",
+        config.general.animate_gif_previews,
+    );
+
+    out
+}
+
+fn format_scale(scale: f32) -> String {
+    let value = normalize_scale(scale);
+    let mut text = format!("{value:.2}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.push('0');
+    }
+    text
+}
+
+/// Basic TOML string with double quotes; backslashes, quotes and control
+/// characters are escaped so arbitrary profile names and paths round-trip.
+fn toml_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{08}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            ch if ch.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04X}", ch as u32);
+            }
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn key_raw(out: &mut String, key: &str, value: &str) {
+    out.push_str(key);
+    out.push_str(" = ");
+    out.push_str(value);
+    out.push('\n');
+}
+
+fn key_string(out: &mut String, key: &str, value: &str) {
+    key_raw(out, key, &toml_string(value));
+}
+
+fn key_int(out: &mut String, key: &str, value: i64) {
+    key_raw(out, key, &value.to_string());
+}
+
+fn key_bool(out: &mut String, key: &str, value: bool) {
+    key_raw(out, key, if value { "true" } else { "false" });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(label: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "cdo-config-{}-{label}-{stamp}.toml",
+            std::process::id()
+        ))
+    }
+
+    fn cleanup(path: &Path) {
+        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(path.with_extension("toml.tmp"));
+        let _ = fs::remove_file(backup_path(path));
+        let _ = fs::remove_file(corrupt_path(path));
+    }
+
+    #[test]
+    fn first_run_roundtrip() {
+        let config = AppConfig::first_run();
+        let text = format_config(&config);
+        let parsed: AppConfig = toml::from_str(&text).expect("parse first-run config");
+
+        assert_eq!(parsed.renderer.api, "glow");
+        assert_eq!(parsed.renderer.backend, "auto");
+        assert_eq!(parsed.profiles.active, None);
+        assert!(parsed.profiles.profiles.is_empty());
+        assert_eq!(parsed.hotkey.global.len(), 4);
+        assert_eq!(parsed.general.theme, "dark");
+
+        assert!(text.contains("[profiles]\n"));
+        assert!(!text.contains("[[profiles.profile]]"));
+        assert!(text.contains("[renderer]"));
+        assert!(text.contains("[[hotkey.global]]"));
+        assert!(text.contains("[general]"));
+        assert!(!text.contains("version"));
+        assert!(!text.contains("hide_overlay"));
+        assert!(!text.contains("selected_profile"));
+    }
+
+    #[test]
+    fn save_load_roundtrip_and_clean_formatting() {
+        let path = temp_path("roundtrip");
+        let mut config = AppConfig::first_run();
+        config.renderer.api = "wgpu".to_owned();
+        config.renderer.backend = "dx12".to_owned();
+        config.window = WindowConfig {
+            x: Some(1072),
+            y: Some(480),
+        };
+        config.profiles.active = Some(1);
+        config.profiles.profiles.push(ProfileConfig {
+            id: 1,
+            name: "Roundtrip".to_owned(),
+            monitor: Some("DISPLAY1".to_owned()),
+            image: Some(r"C:\Users\O'Brien\Pictures\pic.png".to_owned()),
+            scale: 0.934,
+            ..ProfileConfig::default()
+        });
+        config.hotkey.profiles.push(ProfileHotkeyConfig {
+            profile_id: 1,
+            key: String::new(),
+            enabled: true,
+        });
+
+        save(&path, &config).expect("save config");
+        let text = fs::read_to_string(&path).expect("read written config");
+        assert!(text.contains("[window]\nx = 1072\ny = 480"));
+        assert!(text.contains("image = \"C:\\\\Users\\\\O'Brien\\\\Pictures\\\\pic.png\""));
+        assert!(text.contains("monitor = \"DISPLAY1\""));
+        assert!(text.contains("scale = 0.93"));
+        assert!(!text.contains("0.934"));
+        assert!(!text.contains("'C:"));
+        let loaded = load(&path);
+
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.config.renderer.api, "wgpu");
+        assert_eq!(loaded.config.renderer.backend, "dx12");
+        assert_eq!(loaded.config.window.position(), Some((1072, 480)));
+        assert_eq!(loaded.config.profiles.profiles[0].name, "Roundtrip");
+        assert_eq!(
+            loaded.config.profiles.profiles[0].monitor.as_deref(),
+            Some("DISPLAY1")
+        );
+        assert_eq!(
+            loaded.config.profiles.profiles[0].image.as_deref(),
+            Some(r"C:\Users\O'Brien\Pictures\pic.png")
+        );
+        assert_eq!(loaded.config.profiles.profiles[0].scale, 0.93);
+        assert_eq!(loaded.config.hotkey.profiles[0].profile_id, 1);
+        assert_eq!(loaded.config.hotkey.profiles[0].key, "");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn string_escaping_roundtrips_quotes_and_control_characters() {
+        let path = temp_path("escaping");
+        let mut config = AppConfig::first_run();
+        config.profiles.profiles.push(ProfileConfig {
+            name: "He said \"hi\" and 'bye' \\ ok".to_owned(),
+            image: Some("C:\\Users\\O'Brien\\a \"b\" \\ c.png".to_owned()),
+            ..ProfileConfig::default()
+        });
+        save(&path, &config).expect("save config");
+        let text = fs::read_to_string(&path).expect("read config");
+        assert!(text.contains("name = \"He said \\\"hi\\\" and 'bye' \\\\ ok\""));
+        let loaded = load(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(
+            loaded.config.profiles.profiles[0].name,
+            "He said \"hi\" and 'bye' \\ ok"
+        );
+        assert_eq!(
+            loaded.config.profiles.profiles[0].image.as_deref(),
+            Some("C:\\Users\\O'Brien\\a \"b\" \\ c.png")
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn profile_monitor_is_a_single_short_id() {
+        let text = r#"
+[[profiles.profile]]
+id = 1
+name = "Second display"
+monitor = "DISPLAY2"
+offset_x = 0
+offset_y = 0
+scale = 1.0
+
+[[profiles.profile]]
+id = 2
+name = "No monitor"
+scale = 1.0
+"#;
+        let config: AppConfig = toml::from_str(text).expect("parse profile monitors");
+        assert_eq!(
+            config.profiles.profiles[0].monitor.as_deref(),
+            Some("DISPLAY2")
+        );
+        assert_eq!(config.profiles.profiles[1].monitor, None);
+
+        let clean = format_config(&config);
+        assert!(clean.contains("monitor = \"DISPLAY2\""));
+        assert_eq!(clean.matches("monitor = ").count(), 1);
+        assert!(clean.contains("scale = 1.0"));
+    }
+
+    #[test]
+    fn scale_is_written_on_a_stable_two_decimal_grid() {
+        assert_eq!(format_scale(0.0), "0.0");
+        assert_eq!(format_scale(1.0), "1.0");
+        assert_eq!(format_scale(2.0), "2.0");
+        assert_eq!(format_scale(1.5), "1.5");
+        assert_eq!(format_scale(0.9), "0.9");
+        assert_eq!(format_scale(0.93), "0.93");
+        assert_eq!(format_scale(0.93_f32 + 1.0e-6), "0.93");
+        assert_eq!(format_scale(0.934), "0.93");
+        assert_eq!(format_scale(1.239), "1.24");
+        assert_eq!(format_scale(f32::NAN), "1.0");
+        assert_eq!(format_scale(f32::INFINITY), "1.0");
+        assert_eq!(format_scale(-1.0), "0.0");
+        assert_eq!(format_scale(3.0), "2.0");
+    }
+
+    #[test]
+    fn window_position_is_optional() {
+        let path = temp_path("window");
+        let mut config = AppConfig::first_run();
+        assert_eq!(config.window.position(), None);
+        let text = format_config(&config);
+        assert!(!text.contains("[window]"));
+        let parsed: AppConfig = toml::from_str(&text).expect("parse without window");
+        assert_eq!(parsed.window.position(), None);
+
+        config.window = WindowConfig {
+            x: Some(-1920),
+            y: Some(120),
+        };
+        save(&path, &config).expect("save positioned config");
+        let text = fs::read_to_string(&path).expect("read config");
+        assert!(text.contains("[window]\nx = -1920\ny = 120\n"));
+        let loaded = load(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.config.window.position(), Some((-1920, 120)));
+
+        // A hand-edited half-written section is ignored, not fatal.
+        let partial: AppConfig =
+            toml::from_str("[window]\nx = 10\n").expect("parse partial window");
+        assert_eq!(partial.window.position(), None);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn corrupt_config_recovers_from_backup() {
+        let path = temp_path("corrupt");
+        let mut first = AppConfig::first_run();
+        first.profiles.profiles.push(ProfileConfig {
+            name: "From backup".to_owned(),
+            ..ProfileConfig::default()
+        });
+        save(&path, &first).expect("save first config");
+
+        let mut second = first.clone();
+        second.profiles.profiles[0].name = "From primary".to_owned();
+        save(&path, &second).expect("save second config");
+
+        fs::write(&path, "broken =\n").expect("corrupt primary");
+        let loaded = load(&path);
+
+        assert!(loaded.warning.is_some());
+        assert_eq!(loaded.config.profiles.profiles[0].name, "From primary");
+        cleanup(&path);
+    }
+
+    #[test]
+    fn missing_config_uses_first_run() {
+        let path = temp_path("missing");
+        let loaded = load(&path);
+
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.config.profiles.active, None);
+        assert!(loaded.config.profiles.profiles.is_empty());
+        cleanup(&path);
+    }
+}

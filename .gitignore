@@ -1,0 +1,6 @@
+/target
+**/*.rs.bk
+*.pdb
+settings.toml
+*.log
+.env

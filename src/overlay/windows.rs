@@ -1,0 +1,1297 @@
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use windows::Win32::Foundation::{
+    COLORREF, E_FAIL, HANDLE, HINSTANCE, HMODULE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT,
+    WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Direct3D::Fxc::{
+    D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile,
+};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
+    D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC,
+    D3D11_COMPARISON_NEVER, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_SDK_VERSION,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    D3D11CreateDevice, ID3D11Buffer, ID3D11ClassLinkage, ID3D11DepthStencilView, ID3D11Device,
+    ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
+};
+use windows::Win32::Graphics::DirectComposition::{
+    DCompositionCreateDevice3, IDCompositionDesktopDevice, IDCompositionTarget, IDCompositionVisual,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGIOutput, IDXGISwapChain1,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+    FILE_NOTIFY_CHANGE_SIZE, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTTRANSPARENT, HWND_TOPMOST,
+    KillTimer, LWA_ALPHA, MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetPropW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{BOOL, Interface, PCSTR, PCWSTR};
+
+use super::OverlayRequest;
+use crate::geometry::{self, RectI};
+use crate::images::OverlaySource;
+
+const WM_APP_REQUEST: u32 = WM_APP + 1;
+const TIMER_GIF_ID: usize = 2;
+
+const VERTEX_SHADER: &str = r#"
+cbuffer Params : register(b0)
+{
+    float4 quad;   // x, y, width, height in target pixels
+    float4 target; // target width, height, 0, 0
+};
+
+struct VSOut
+{
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut VSMain(uint vid : SV_VertexID)
+{
+    float2 corner = float2((vid << 1) & 2, vid & 2);
+    VSOut o;
+    o.pos = float4(corner * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    float2 pixel = corner * target.xy;
+    o.uv = (pixel - quad.xy) / quad.zw;
+    return o;
+}
+"#;
+
+const PIXEL_SHADER: &str = r#"
+cbuffer Params : register(b0)
+{
+    float4 quad;   // x, y, width, height in target pixels
+    float4 target; // target width, height, source width, source height
+};
+
+Texture2D image : register(t0);
+SamplerState linear_sampler : register(s0);
+
+float cubic_weight(int i, float t)
+{
+    float t2 = t * t;
+    float t3 = t2 * t;
+    if (i == 0) return -0.5 * t + t2 - 0.5 * t3;
+    if (i == 1) return 1.0 - 2.5 * t2 + 1.5 * t3;
+    if (i == 2) return 0.5 * t + 2.0 * t2 - 1.5 * t3;
+    return -0.5 * t2 + 0.5 * t3;
+}
+
+float4 bicubic_sample(float2 uv, float2 source_size)
+{
+    float2 coord = uv * source_size - 0.5;
+    float2 base = floor(coord);
+    float2 f = coord - base;
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    [unroll] for (int y = 0; y < 4; ++y)
+    {
+        [unroll] for (int x = 0; x < 4; ++x)
+        {
+            float2 tap = (base + float2((float)x - 1.0, (float)y - 1.0) + 0.5) / source_size;
+            float w = cubic_weight(x, f.x) * cubic_weight(y, f.y);
+            sum += image.SampleLevel(linear_sampler, tap, 0.0) * w;
+        }
+    }
+    return sum;
+}
+
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
+{
+    if (any(uv < 0.0) || any(uv > 1.0))
+    {
+        discard;
+    }
+    // Single-level Catmull-Rom bicubic; no mip chain (the old mismatch was
+    // mostly sub-pixel quad placement, now snapped to whole pixels on the CPU).
+    float4 color = bicubic_sample(uv, target.zw);
+    color = saturate(color);
+    return float4(color.rgb * color.a, color.a);
+}
+"#;
+
+// -------------------------------------------------------------------------
+// Mailbox shared between the UI thread and the overlay thread.
+// -------------------------------------------------------------------------
+
+struct MailboxState {
+    request: Option<OverlayRequest>,
+    version: u64,
+}
+
+struct Mailbox {
+    latest: Mutex<MailboxState>,
+    /// True while a wake-up message is queued; further updates only replace
+    /// the stored request, so a burst of slider moves posts one message.
+    wake_pending: AtomicBool,
+}
+
+pub(super) struct Backend {
+    hwnd: HWND,
+    mailbox: Arc<Mailbox>,
+    thread: Option<JoinHandle<()>>,
+}
+
+// SAFETY: `hwnd` is only passed to `PostMessageW`, which is safe to call from
+// any thread for a window owned by another thread; it is never dereferenced
+// here. `Drop` posts WM_CLOSE and joins the owner thread before the handle is
+// forgotten.
+unsafe impl Send for Backend {}
+
+impl Backend {
+    pub(super) fn start() -> Option<Self> {
+        let mailbox = Arc::new(Mailbox {
+            latest: Mutex::new(MailboxState {
+                request: None,
+                version: 0,
+            }),
+            wake_pending: AtomicBool::new(false),
+        });
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let thread_mailbox = Arc::clone(&mailbox);
+        let thread = std::thread::Builder::new()
+            .name("cdo-overlay".to_owned())
+            .spawn(move || overlay_thread(thread_mailbox, ready_tx))
+            .ok()?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Some(hwnd)) => Some(Self {
+                hwnd: HWND(hwnd as *mut c_void),
+                mailbox,
+                thread: Some(thread),
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn update(&self, request: OverlayRequest) {
+        if let Ok(mut state) = self.mailbox.latest.lock() {
+            state.request = Some(request);
+            state.version = state.version.wrapping_add(1);
+        }
+        if !self.mailbox.wake_pending.swap(true, Ordering::AcqRel) {
+            // SAFETY: `PostMessageW` is thread-safe and the window handle stays
+            // valid until `Drop` posts WM_CLOSE and joins the owner thread.
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_APP_REQUEST, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+impl Drop for Backend {
+    fn drop(&mut self) {
+        // SAFETY: same as in `update`; WM_CLOSE makes the overlay thread destroy
+        // its window, release GPU resources and exit.
+        unsafe {
+            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+// -------------------------------------------------------------------------
+// Overlay thread: window + D3D11 + DirectComposition state machine.
+// -------------------------------------------------------------------------
+
+fn wide_null(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+struct CachedImage {
+    path: PathBuf,
+    reload_token: u64,
+    width: u32,
+    height: u32,
+    srv: ID3D11ShaderResourceView,
+    texture: ID3D11Texture2D,
+    animation: Option<GifAnimation>,
+}
+
+/// Pre-decoded GIF frames. Playback advances `current` and re-uploads the
+/// frame into `CachedImage::texture`; nothing is decoded during playback.
+struct GifAnimation {
+    frames: Vec<image::RgbaImage>,
+    delays_ms: Vec<u32>,
+    current: usize,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct QuadConstants {
+    quad: [f32; 4],
+    target: [f32; 4],
+}
+
+struct GpuOverlay {
+    hwnd: HWND,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    dcomp: IDCompositionDesktopDevice,
+    target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    factory: IDXGIFactory2,
+    swapchain: Option<IDXGISwapChain1>,
+    rtv: Option<ID3D11RenderTargetView>,
+    target_size: (u32, u32),
+    window_rect: Option<RectI>,
+    monitor: Option<RectI>,
+    shown: bool,
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    rasterizer: ID3D11RasterizerState,
+    sampler: ID3D11SamplerState,
+    constants: ID3D11Buffer,
+    image: Option<CachedImage>,
+    image_generation: u64,
+    /// (image generation, scale bits, window width, window height) of the
+    /// frame currently presented in the swap chain; `None` after a swap-chain
+    /// resize or texture reload.
+    drawn: Option<(u64, u32, u32, u32)>,
+    animation_timer: bool,
+    last_view: Option<RenderView>,
+}
+
+#[derive(Clone, Copy)]
+struct RenderView {
+    constants: QuadConstants,
+    width: f32,
+    height: f32,
+}
+
+impl GpuOverlay {
+    fn new(hwnd: HWND) -> windows::core::Result<Self> {
+        let feature_levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
+        let mut device: Option<ID3D11Device> = None;
+        let mut feature_level = D3D_FEATURE_LEVEL::default();
+        let mut context: Option<ID3D11DeviceContext> = None;
+        // SAFETY: requests a hardware D3D11 device; out-pointers are valid
+        // locals and the feature list outlives the call. BGRA support is
+        // required by DirectComposition.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&feature_levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                Some(&mut feature_level),
+                Some(&mut context),
+            )?;
+        }
+        let device = device.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let context = context.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+
+        let (vs_bytes, ps_bytes) = compile_shaders()?;
+        let mut vs: Option<ID3D11VertexShader> = None;
+        let mut ps: Option<ID3D11PixelShader> = None;
+        // SAFETY: the bytecode slices come from D3DCompile blobs that are still
+        // alive here; `None` class linkage is allowed.
+        unsafe {
+            device.CreateVertexShader(&vs_bytes, None::<&ID3D11ClassLinkage>, Some(&mut vs))?;
+            device.CreatePixelShader(&ps_bytes, None::<&ID3D11ClassLinkage>, Some(&mut ps))?;
+        }
+        let vs = vs.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let ps = ps.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+
+        let rasterizer_desc = D3D11_RASTERIZER_DESC {
+            FillMode: D3D11_FILL_SOLID,
+            CullMode: D3D11_CULL_NONE,
+            FrontCounterClockwise: BOOL(0),
+            DepthBias: 0,
+            DepthBiasClamp: 0.0,
+            SlopeScaledDepthBias: 0.0,
+            DepthClipEnable: BOOL(1),
+            ScissorEnable: BOOL(0),
+            MultisampleEnable: BOOL(0),
+            AntialiasedLineEnable: BOOL(0),
+        };
+        let sampler_desc = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            MipLODBias: 0.0,
+            MaxAnisotropy: 1,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            BorderColor: [0.0; 4],
+            MinLOD: 0.0,
+            MaxLOD: f32::MAX,
+        };
+        let buffer_desc = D3D11_BUFFER_DESC {
+            ByteWidth: std::mem::size_of::<QuadConstants>() as u32,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        let mut rasterizer: Option<ID3D11RasterizerState> = None;
+        let mut sampler: Option<ID3D11SamplerState> = None;
+        let mut constants: Option<ID3D11Buffer> = None;
+        // SAFETY: descriptors are fully initialized local values; out-pointers
+        // are valid locals and no initial data is required for these objects.
+        unsafe {
+            device.CreateRasterizerState(&rasterizer_desc, Some(&mut rasterizer))?;
+            device.CreateSamplerState(&sampler_desc, Some(&mut sampler))?;
+            device.CreateBuffer(&buffer_desc, None, Some(&mut constants))?;
+        }
+        let rasterizer = rasterizer.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let sampler = sampler.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let constants = constants.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+
+        // SAFETY: standard DirectComposition setup for a window owned by this
+        // thread; all returned COM interfaces are owned by the struct.
+        let (dcomp, target, visual, factory) = unsafe {
+            let dxgi_device: IDXGIDevice = device.cast()?;
+            let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
+            let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice3(&dxgi_device)?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual_v2 = dcomp.CreateVisual()?;
+            let visual: IDCompositionVisual = visual_v2.cast()?;
+            (dcomp, target, visual, factory)
+        };
+
+        Ok(Self {
+            hwnd,
+            device,
+            context,
+            dcomp,
+            target,
+            visual,
+            factory,
+            swapchain: None,
+            rtv: None,
+            target_size: (0, 0),
+            window_rect: None,
+            monitor: None,
+            shown: false,
+            vs,
+            ps,
+            rasterizer,
+            sampler,
+            constants,
+            image: None,
+            image_generation: 0,
+            drawn: None,
+            animation_timer: false,
+            last_view: None,
+        })
+    }
+
+    /// Apply `request`. Returns `true` when the failure is worth retrying
+    /// (missing/unreadable image); GPU errors and invalid scales just hide the
+    /// overlay and are logged once.
+    fn apply(&mut self, request: &OverlayRequest) -> bool {
+        if !request.visible {
+            self.hide();
+            return false;
+        }
+        let (Some(monitor), Some(path)) = (request.monitor, request.image.as_deref()) else {
+            self.hide();
+            return false;
+        };
+        if monitor.width <= 0 || monitor.height <= 0 {
+            self.hide();
+            return false;
+        }
+
+        // Moving to another monitor changes where the window lives; hide it
+        // first so the previous frame never flashes at the new location while
+        // the new image is being decoded and the window is being moved.
+        if self.monitor != Some(monitor) {
+            self.hide();
+            self.monitor = Some(monitor);
+        }
+
+        let needs_upload = self
+            .image
+            .as_ref()
+            .is_none_or(|image| image.path != path || image.reload_token != request.reload_token);
+        if needs_upload {
+            self.image = None;
+            self.stop_animation_timer();
+            let loaded = match crate::images::load_overlay_source(path) {
+                Ok(source) => source,
+                Err(error) => {
+                    eprintln!("overlay: {}: {error}", path.display());
+                    self.hide();
+                    return true;
+                }
+            };
+            let (width, height, upload, animation) = match loaded {
+                OverlaySource::Static(rgba) => {
+                    let upload = self.upload_texture(&rgba);
+                    (rgba.width(), rgba.height(), upload, None)
+                }
+                OverlaySource::Animated(gif) => {
+                    let width = gif.width;
+                    let height = gif.height;
+                    let upload = self.upload_texture(&gif.frames[0].rgba);
+                    let mut frames = Vec::with_capacity(gif.frames.len());
+                    let mut delays_ms = Vec::with_capacity(gif.frames.len());
+                    for frame in gif.frames {
+                        frames.push(frame.rgba);
+                        delays_ms.push(frame.delay_ms);
+                    }
+                    (
+                        width,
+                        height,
+                        upload,
+                        Some(GifAnimation {
+                            frames,
+                            delays_ms,
+                            current: 0,
+                        }),
+                    )
+                }
+            };
+            match upload {
+                Ok((texture, srv)) => {
+                    self.image = Some(CachedImage {
+                        path: path.to_path_buf(),
+                        reload_token: request.reload_token,
+                        width,
+                        height,
+                        srv,
+                        texture,
+                        animation,
+                    });
+                    self.image_generation = self.image_generation.wrapping_add(1);
+                    self.drawn = None;
+                }
+                Err(error) => {
+                    eprintln!("overlay: texture upload failed: {error}");
+                    self.hide();
+                    return false;
+                }
+            }
+        }
+        let Some((image_width, image_height)) =
+            self.image.as_ref().map(|image| (image.width, image.height))
+        else {
+            self.hide();
+            return false;
+        };
+
+        let (scaled_w, scaled_h) = geometry::scaled_size(image_width, image_height, request.scale);
+        if scaled_w <= 0 || scaled_h <= 0 {
+            self.hide();
+            return false;
+        }
+
+        // The window (and its swap chain) is created once at twice the source
+        // image size — the maximum possible scaled size. Scaling then only
+        // changes the quad drawn inside the existing swap chain: no window
+        // resize and no swap-chain reallocation while a scale slider moves.
+        // The window is centered on the monitor + offset, so changing the
+        // offset just moves the window and the scaled image stays centered in
+        // it (no redraw at all when only the offset/monitor changed). DXGI
+        // swap chains are capped at 16384 px per side.
+        let window_width = image_width.saturating_mul(2).min(16_384);
+        let window_height = image_height.saturating_mul(2).min(16_384);
+        let (window_x, window_y) = geometry::overlay_origin_for_size(
+            monitor,
+            window_width as i32,
+            window_height as i32,
+            request.offset_x,
+            request.offset_y,
+        );
+        let window_rect = RectI {
+            x: window_x,
+            y: window_y,
+            width: window_width as i32,
+            height: window_height as i32,
+        };
+        // A new source size needs a new window/swap-chain size; hide first so
+        // the old frame never flashes in the new geometry.
+        let size_changed = self.window_rect.is_some_and(|rect| {
+            rect.width != window_rect.width || rect.height != window_rect.height
+        });
+        if size_changed {
+            self.hide();
+        }
+        if let Err(error) = self.ensure_target(window_rect) {
+            eprintln!("overlay: target setup failed: {error}");
+            self.hide();
+            return false;
+        }
+
+        let draw_key = (
+            self.image_generation,
+            request.scale.to_bits(),
+            window_width,
+            window_height,
+        );
+        if self.drawn != Some(draw_key) || !self.shown {
+            // Snap the quad origin to whole pixels: a half-pixel offset would
+            // resample the image between pixel centres (blurring small images
+            // even at the bicubic shader's texel centres).
+            let quad_x = (window_width as i32 - scaled_w) / 2;
+            let quad_y = (window_height as i32 - scaled_h) / 2;
+            let constants = QuadConstants {
+                quad: [
+                    quad_x as f32,
+                    quad_y as f32,
+                    scaled_w as f32,
+                    scaled_h as f32,
+                ],
+                target: [
+                    window_width as f32,
+                    window_height as f32,
+                    image_width as f32,
+                    image_height as f32,
+                ],
+            };
+            self.last_view = Some(RenderView {
+                constants,
+                width: window_width as f32,
+                height: window_height as f32,
+            });
+            let presented = match (self.rtv.as_ref(), self.image.as_ref()) {
+                (Some(rtv), Some(image)) => self.render(
+                    rtv,
+                    image,
+                    &constants,
+                    window_width as f32,
+                    window_height as f32,
+                ),
+                _ => {
+                    self.hide();
+                    return false;
+                }
+            };
+            if let Err(error) = presented {
+                eprintln!("overlay: present failed: {error}");
+                self.hide();
+                return false;
+            }
+            self.drawn = Some(draw_key);
+        }
+        if !self.shown {
+            // SAFETY: hwnd belongs to this thread; SW_SHOWNA shows the window
+            // without activating it and SWP_NOACTIVATE keeps focus elsewhere.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOWNA);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            self.shown = true;
+        }
+        if let Some(delay) = self
+            .image
+            .as_ref()
+            .and_then(|image| image.animation.as_ref())
+            .map(|animation| animation.delays_ms[animation.current])
+        {
+            self.start_animation_timer(delay);
+        }
+        false
+    }
+
+    fn hide(&mut self) {
+        self.stop_animation_timer();
+        if self.shown {
+            // SAFETY: hwnd belongs to this thread.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+            self.shown = false;
+        }
+    }
+
+    fn start_animation_timer(&mut self, delay_ms: u32) {
+        if self.animation_timer {
+            return;
+        }
+        // SAFETY: `hwnd` belongs to this thread; a single timer id drives GIF
+        // frame advances while the overlay is visible.
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_GIF_ID, delay_ms.max(10), None);
+        }
+        self.animation_timer = true;
+    }
+
+    fn stop_animation_timer(&mut self) {
+        if self.animation_timer {
+            // SAFETY: stops the timer armed in `start_animation_timer`.
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_GIF_ID);
+            }
+            self.animation_timer = false;
+        }
+    }
+
+    /// Advance to the next GIF frame, refresh the texture and present it, then
+    /// re-arm the timer for that frame's delay. Runs on the overlay thread.
+    fn tick_animation(&mut self) {
+        if !self.shown {
+            self.stop_animation_timer();
+            return;
+        }
+        let Some(view) = self.last_view else {
+            return;
+        };
+        let Some(image) = self.image.as_mut() else {
+            self.stop_animation_timer();
+            return;
+        };
+        let Some(animation) = image.animation.as_mut() else {
+            self.stop_animation_timer();
+            return;
+        };
+        animation.current = (animation.current + 1) % animation.frames.len();
+        let delay = animation.delays_ms[animation.current];
+        let frame = &animation.frames[animation.current];
+        let texture = image.texture.clone();
+        let row_pitch = image.width * 4;
+        let total_bytes = row_pitch * image.height;
+        // SAFETY: `frame` has exactly width * height * 4 RGBA bytes, matching
+        // the DEFAULT-usage single-level texture created for this image;
+        // UpdateSubresource copies the frame synchronously.
+        unsafe {
+            self.context.UpdateSubresource(
+                &texture,
+                0,
+                None,
+                frame.as_raw().as_ptr() as *const c_void,
+                row_pitch,
+                total_bytes,
+            );
+        }
+        if let (Some(rtv), Some(image)) = (self.rtv.as_ref(), self.image.as_ref())
+            && let Err(error) = self.render(rtv, image, &view.constants, view.width, view.height)
+        {
+            eprintln!("overlay: GIF present failed: {error}");
+            self.hide();
+            return;
+        }
+        // SAFETY: re-arms the same timer id for the next frame's delay.
+        unsafe {
+            let _ = SetTimer(Some(self.hwnd), TIMER_GIF_ID, delay.max(10), None);
+        }
+    }
+
+    fn upload_texture(
+        &self,
+        rgba: &image::RgbaImage,
+    ) -> windows::core::Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+        let (width, height) = (rgba.width(), rgba.height());
+        let bytes = rgba.as_raw();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        // SAFETY: `desc` describes a valid shader-resource texture; no
+        // initial data is supplied because the frame is written below.
+        unsafe {
+            self.device
+                .CreateTexture2D(&desc, None, Some(&mut texture))?;
+        }
+        let texture = texture.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let mut srv: Option<ID3D11ShaderResourceView> = None;
+        // SAFETY: default SRV for a valid shader-resource texture; out-pointer
+        // is a valid local.
+        unsafe {
+            self.device
+                .CreateShaderResourceView(&texture, None, Some(&mut srv))?;
+        }
+        let srv = srv.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        // SAFETY: `bytes` is tightly packed width * height * 4 bytes; the
+        // texture is DEFAULT usage with the matching format and dimensions.
+        unsafe {
+            self.context.UpdateSubresource(
+                &texture,
+                0,
+                None,
+                bytes.as_ptr() as *const c_void,
+                width * 4,
+                bytes.len() as u32,
+            );
+        }
+        Ok((texture, srv))
+    }
+
+    fn ensure_target(&mut self, window_rect: RectI) -> windows::core::Result<()> {
+        let width = window_rect.width as u32;
+        let height = window_rect.height as u32;
+
+        if self.window_rect != Some(window_rect) {
+            // SAFETY: hwnd belongs to this thread; moving/resizing a top-most
+            // popup without activation keeps focus in the user's application.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    window_rect.x,
+                    window_rect.y,
+                    window_rect.width,
+                    window_rect.height,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                )?;
+            }
+            self.window_rect = Some(window_rect);
+        }
+
+        if self.swapchain.is_none() {
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: width,
+                Height: height,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Stereo: BOOL(0),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: 0,
+            };
+            // SAFETY: composition swap chain has no HWND output; device and
+            // descriptor are valid, `None` output means no output restriction.
+            let swapchain = unsafe {
+                self.factory.CreateSwapChainForComposition(
+                    &self.device,
+                    &desc,
+                    None::<&IDXGIOutput>,
+                )?
+            };
+            // SAFETY: all COM interfaces are valid and owned by this struct;
+            // attaching the swap chain to the visual takes effect on Commit.
+            unsafe {
+                self.visual.SetContent(&swapchain)?;
+                self.target.SetRoot(&self.visual)?;
+                self.dcomp.Commit()?;
+            }
+            let backbuffer: ID3D11Texture2D = unsafe { swapchain.GetBuffer(0) }?;
+            self.rtv = Some(create_render_target(&self.device, &backbuffer)?);
+            self.swapchain = Some(swapchain);
+            self.target_size = (width, height);
+            self.drawn = None;
+        } else if self.target_size != (width, height) {
+            // SAFETY: unbind and flush all references to the old back buffer
+            // before resizing; bindings are restored on the next render call.
+            unsafe {
+                self.context
+                    .OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
+                self.context.Flush();
+            }
+            self.rtv = None;
+            let swapchain = self.swapchain.as_ref();
+            let Some(swapchain) = swapchain else {
+                return Ok(());
+            };
+            // SAFETY: RTV was dropped above; size and format match the target.
+            unsafe {
+                swapchain.ResizeBuffers(
+                    2,
+                    width,
+                    height,
+                    DXGI_FORMAT_B8G8R8A8_UNORM,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )?;
+            }
+            let backbuffer: ID3D11Texture2D = unsafe { swapchain.GetBuffer(0) }?;
+            self.rtv = Some(create_render_target(&self.device, &backbuffer)?);
+            self.target_size = (width, height);
+            self.drawn = None;
+        }
+        Ok(())
+    }
+
+    fn render(
+        &self,
+        rtv: &ID3D11RenderTargetView,
+        image: &CachedImage,
+        constants: &QuadConstants,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> windows::core::Result<()> {
+        let Some(swapchain) = self.swapchain.as_ref() else {
+            return Ok(());
+        };
+        let viewport = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: viewport_width,
+            Height: viewport_height,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        // SAFETY: all COM objects are valid and owned by this struct; the
+        // constant struct and viewport live for the synchronous calls; the
+        // image SRV references the texture kept alive in `self.image`.
+        unsafe {
+            let context = &self.context;
+            context.ClearRenderTargetView(rtv, &[0.0, 0.0, 0.0, 0.0]);
+            context.UpdateSubresource(
+                &self.constants,
+                0,
+                None,
+                constants as *const QuadConstants as *const c_void,
+                0,
+                0,
+            );
+            context.IASetInputLayout(None::<&ID3D11InputLayout>);
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            context.VSSetShader(&self.vs, None);
+            context.PSSetShader(&self.ps, None);
+            context.RSSetState(&self.rasterizer);
+            context.RSSetViewports(Some(&[viewport]));
+            context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None::<&ID3D11DepthStencilView>);
+            context.PSSetShaderResources(0, Some(&[Some(image.srv.clone())]));
+            context.PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+            context.VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            context.PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+            context.Draw(3, 0);
+            swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+}
+
+fn create_render_target(
+    device: &ID3D11Device,
+    backbuffer: &ID3D11Texture2D,
+) -> windows::core::Result<ID3D11RenderTargetView> {
+    let mut view: Option<ID3D11RenderTargetView> = None;
+    // SAFETY: `backbuffer` is a valid swap-chain texture and `view` is a valid
+    // out-pointer; `None` selects the default render-target view description.
+    unsafe {
+        device.CreateRenderTargetView(backbuffer, None, Some(&mut view))?;
+    }
+    view.ok_or_else(|| windows::core::Error::from(E_FAIL))
+}
+
+fn compile_shaders() -> windows::core::Result<(Vec<u8>, Vec<u8>)> {
+    let vertex = compile_shader(VERTEX_SHADER, c"VSMain", c"vs_5_0")?;
+    let pixel = compile_shader(PIXEL_SHADER, c"PSMain", c"ps_5_0")?;
+    Ok((vertex, pixel))
+}
+
+fn compile_shader(
+    source: &str,
+    entry: &std::ffi::CStr,
+    target: &std::ffi::CStr,
+) -> windows::core::Result<Vec<u8>> {
+    let mut blob: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    // SAFETY: source, entry point and target are valid NUL-terminated strings
+    // that live for the call; `blob`/`errors` are valid out-parameters.
+    let result = unsafe {
+        D3DCompile(
+            source.as_ptr() as *const c_void,
+            source.len(),
+            PCSTR::null(),
+            None,
+            None,
+            PCSTR::from_raw(entry.as_ptr().cast()),
+            PCSTR::from_raw(target.as_ptr().cast()),
+            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &mut blob,
+            Some(&mut errors),
+        )
+    };
+    if let Err(error) = result {
+        if let Some(errors) = errors {
+            // SAFETY: the error blob is owned by us and holds valid bytes.
+            let message = unsafe {
+                let bytes = std::slice::from_raw_parts(
+                    errors.GetBufferPointer() as *const u8,
+                    errors.GetBufferSize(),
+                );
+                String::from_utf8_lossy(bytes)
+                    .trim_end_matches('\0')
+                    .to_owned()
+            };
+            eprintln!("overlay: shader compilation failed: {error}: {message}");
+        }
+        return Err(error);
+    }
+    let blob = blob.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+    // SAFETY: the blob owns the compiled bytecode for its whole lifetime.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize())
+    };
+    Ok(bytes.to_vec())
+}
+
+fn create_overlay_window() -> Option<HWND> {
+    let class_name = format!("CDO_OverlayWindow-{}", std::process::id());
+    let class_wide = wide_null(&class_name);
+    // SAFETY: `GetModuleHandleW(None)` returns this executable's module handle.
+    let module = unsafe { GetModuleHandleW(None) }.ok()?;
+    let instance = HINSTANCE(module.0);
+    let window_class = WNDCLASSW {
+        lpfnWndProc: Some(window_proc),
+        hInstance: instance,
+        lpszClassName: PCWSTR::from_raw(class_wide.as_ptr()),
+        ..Default::default()
+    };
+    // SAFETY: `window_class` is fully initialized; the class name lives while
+    // the class is registered and for the window creation below.
+    if unsafe { RegisterClassW(&window_class) } == 0 {
+        eprintln!("overlay: RegisterClassW failed");
+        return None;
+    }
+    // SAFETY: valid class name and instance. The window is a hidden popup
+    // without a redirection bitmap (DirectComposition renders into it),
+    // top-most, without a taskbar button and never activated.
+    //
+    // Click-through: `WS_EX_LAYERED | WS_EX_TRANSPARENT` makes the window
+    // manager exclude the window from hit-testing system-wide (so clicks reach
+    // applications in other processes too); `HTTRANSPARENT` alone only falls
+    // through to windows of the same thread. `WS_EX_NOREDIRECTIONBITMAP` keeps
+    // per-pixel alpha via DirectComposition, and the layered attributes call is
+    // still required: a layered window without attributes is never composed.
+    let created = unsafe {
+        CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE,
+            PCWSTR::from_raw(class_wide.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(instance),
+            None,
+        )
+    };
+    match created {
+        Ok(hwnd) => {
+            // SAFETY: `hwnd` was just created on this thread as a layered
+            // window; alpha 255 with LWA_ALPHA enables it for composition
+            // without changing the per-pixel alpha produced by
+            // DirectComposition.
+            if let Err(error) =
+                unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA) }
+            {
+                eprintln!("overlay: SetLayeredWindowAttributes failed: {error}");
+            }
+            // SAFETY: `hwnd` is our window. The documented `NonRudeHWND`
+            // property (value 1) tells Explorer this window must never be
+            // treated as a fullscreen app, so the taskbar stays visible even
+            // when the overlay covers a whole monitor. The property lives as
+            // long as the window.
+            unsafe {
+                if let Err(error) = SetPropW(
+                    hwnd,
+                    windows::core::w!("NonRudeHWND"),
+                    Some(HANDLE(std::ptr::dangling_mut::<c_void>())),
+                ) {
+                    eprintln!("overlay: SetPropW(NonRudeHWND) failed: {error}");
+                }
+            }
+            Some(hwnd)
+        }
+        Err(error) => {
+            eprintln!("overlay: CreateWindowExW failed: {error}");
+            None
+        }
+    }
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        // Belt and braces on top of WS_EX_TRANSPARENT / WS_EX_NOACTIVATE.
+        WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_CLOSE => {
+            // SAFETY: `hwnd` is the overlay window owned by this thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            // SAFETY: ends the message loop on this thread.
+            unsafe {
+                PostQuitMessage(0);
+            }
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    // SAFETY: default handling for all other messages.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// Watches the nearest existing ancestor of a failed image path for file
+/// name/size/write changes, so a renamed-back or re-created image is noticed
+/// immediately without polling. One handle per failing request; closed as soon
+/// as the overlay succeeds or hides.
+struct DirWatcher {
+    handle: HANDLE,
+    dir: PathBuf,
+}
+
+/// (nearest existing directory, whether it must be watched recursively).
+fn watch_root(path: &Path) -> Option<(PathBuf, bool)> {
+    let mut dir = path.parent().map(Path::to_path_buf)?;
+    if dir.as_os_str().is_empty() {
+        dir = PathBuf::from(".");
+    }
+    let mut subtree = false;
+    loop {
+        if dir.is_dir() {
+            return Some((dir, subtree));
+        }
+        dir = dir.parent()?.to_path_buf();
+        subtree = true;
+    }
+}
+
+impl DirWatcher {
+    fn arm(path: &Path) -> Option<Self> {
+        let (dir, subtree) = watch_root(path)?;
+        let wide = wide_null(&dir.to_string_lossy());
+        // SAFETY: `wide` is a NUL-terminated path that lives for the call; no
+        // security attributes are needed.
+        let handle = unsafe {
+            FindFirstChangeNotificationW(
+                PCWSTR::from_raw(wide.as_ptr()),
+                subtree,
+                FILE_NOTIFY_CHANGE_FILE_NAME
+                    | FILE_NOTIFY_CHANGE_SIZE
+                    | FILE_NOTIFY_CHANGE_LAST_WRITE
+                    | FILE_NOTIFY_CHANGE_CREATION,
+            )
+        }
+        .ok()?;
+        if handle == INVALID_HANDLE_VALUE || handle.0.is_null() {
+            return None;
+        }
+        Some(Self { handle, dir })
+    }
+
+    fn watches(&self, path: &Path) -> bool {
+        watch_root(path).is_some_and(|(dir, _)| dir == self.dir)
+    }
+
+    /// Re-arm after the notification fired. Returns false when the handle is
+    /// no longer usable.
+    fn rearm(&mut self) -> bool {
+        // SAFETY: handle came from FindFirstChangeNotificationW and is closed
+        // exactly once in `Drop`.
+        unsafe { FindNextChangeNotification(self.handle).is_ok() }
+    }
+}
+
+impl Drop for DirWatcher {
+    fn drop(&mut self) {
+        // SAFETY: closes the change-notification handle created in `arm`.
+        unsafe {
+            let _ = FindCloseChangeNotification(self.handle);
+        }
+    }
+}
+
+fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>) {
+    let Some(hwnd) = create_overlay_window() else {
+        let _ = ready_tx.send(None);
+        return;
+    };
+    let mut gpu = match GpuOverlay::new(hwnd) {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            eprintln!("overlay: GPU initialization failed: {error}");
+            // SAFETY: the window was created on this thread and has no GPU
+            // resources attached yet.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            let _ = ready_tx.send(None);
+            return;
+        }
+    };
+    let _ = ready_tx.send(Some(hwnd.0 as isize));
+
+    let mut applied_version = 0u64;
+    let mut last_request: Option<OverlayRequest> = None;
+    let mut watcher: Option<DirWatcher> = None;
+    let mut quitting = false;
+
+    while !quitting {
+        // Sleep until a window message arrives or the watched directory
+        // changes. With no watcher armed this is a plain message wait, so idle
+        // CPU usage is zero and there is no periodic polling.
+        let handles: Vec<HANDLE> = watcher.iter().map(|w| w.handle).collect();
+        // SAFETY: handles stay valid while `watcher` is alive; the call only
+        // waits and does not access memory after returning.
+        let wait = unsafe {
+            MsgWaitForMultipleObjects(
+                (!handles.is_empty()).then_some(handles.as_slice()),
+                false,
+                INFINITE,
+                QS_ALLINPUT,
+            )
+        };
+        if wait == WAIT_FAILED {
+            eprintln!("overlay: MsgWaitForMultipleObjects failed");
+            break;
+        }
+        let directory_changed = !handles.is_empty() && wait == WAIT_OBJECT_0;
+
+        let mut message = MSG::default();
+        // SAFETY: `message` is a valid local filled by PeekMessageW; messages
+        // are dispatched on the thread that owns the window.
+        loop {
+            let has_message = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) };
+            if !has_message.as_bool() {
+                break;
+            }
+            if message.message == WM_QUIT {
+                quitting = true;
+                break;
+            }
+            if message.message == WM_TIMER && message.wParam.0 == TIMER_GIF_ID {
+                gpu.tick_animation();
+                continue;
+            }
+            // SAFETY: messages were produced by the system for our window.
+            unsafe {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+            if message.message != WM_APP_REQUEST {
+                continue;
+            }
+            mailbox.wake_pending.store(false, Ordering::Release);
+            let (version, request) = {
+                let Ok(state) = mailbox.latest.lock() else {
+                    quitting = true;
+                    break;
+                };
+                (state.version, state.request.clone())
+            };
+            if version == applied_version {
+                continue;
+            }
+            applied_version = version;
+            let Some(request) = request else {
+                continue;
+            };
+            last_request = Some(request.clone());
+            apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
+        }
+        if quitting {
+            break;
+        }
+
+        if directory_changed {
+            let rearmed = watcher.as_mut().is_some_and(DirWatcher::rearm);
+            if !rearmed {
+                watcher = None;
+                continue;
+            }
+            if let Some(request) = last_request.clone() {
+                apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
+            }
+        }
+    }
+
+    drop(gpu);
+}
+
+/// Applies `request` and arms or releases the directory watcher: on failure
+/// the nearest existing ancestor directory is watched for changes, on success
+/// (or when nothing is shown) the watcher is dropped.
+fn apply_and_manage_watcher(
+    gpu: &mut GpuOverlay,
+    request: &OverlayRequest,
+    watcher: &mut Option<DirWatcher>,
+) {
+    let failed = gpu.apply(request);
+    if failed {
+        let path = request.image.as_deref();
+        let already_watching = match (watcher.as_ref(), path) {
+            (Some(current), Some(path)) => current.watches(path),
+            _ => false,
+        };
+        if !already_watching {
+            *watcher = path.and_then(DirWatcher::arm);
+            if watcher.is_none() {
+                eprintln!("overlay: could not watch the image directory for changes");
+                return;
+            }
+            // Close the tiny gap between the failed decode and arming the
+            // watch: if the file already appeared, show it now instead of
+            // waiting for the next directory event.
+            if !gpu.apply(request) {
+                *watcher = None;
+            }
+        }
+    } else {
+        *watcher = None;
+    }
+}

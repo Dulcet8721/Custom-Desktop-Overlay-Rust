@@ -1,0 +1,362 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app_icon;
+mod config;
+mod frame_cap;
+mod geometry;
+mod gif;
+mod hotkey_service;
+mod hotkeys;
+mod images;
+mod monitors;
+mod overlay;
+mod platform;
+mod process_service;
+mod profile_switch;
+mod single_instance;
+mod tray_service;
+mod ui;
+
+use std::env;
+use std::path::PathBuf;
+
+use config::AppConfig;
+use eframe::egui;
+use frame_cap::FrameCap;
+use single_instance::InstanceListener;
+use ui::OverlayApp;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WgpuBackend {
+    Auto,
+    Dx12,
+    Vulkan,
+    Gl,
+    Metal,
+}
+
+impl WgpuBackend {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Some(Self::Auto),
+            "dx12" => Some(Self::Dx12),
+            "vulkan" => Some(Self::Vulkan),
+            "gl" | "opengl" => Some(Self::Gl),
+            "metal" => Some(Self::Metal),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Dx12 => "dx12",
+            Self::Vulkan => "vulkan",
+            Self::Gl => "gl",
+            Self::Metal => "metal",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RendererChoice {
+    Glow,
+    Wgpu(WgpuBackend),
+}
+
+impl RendererChoice {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "glow" | "opengl" => Some(Self::Glow),
+            "wgpu" | "wgpu:auto" => Some(Self::Wgpu(WgpuBackend::Auto)),
+            "wgpu:dx12" => Some(Self::Wgpu(WgpuBackend::Dx12)),
+            "wgpu:vulkan" => Some(Self::Wgpu(WgpuBackend::Vulkan)),
+            "wgpu:gl" => Some(Self::Wgpu(WgpuBackend::Gl)),
+            "wgpu:metal" => Some(Self::Wgpu(WgpuBackend::Metal)),
+            _ => None,
+        }
+    }
+
+    fn from_config(config: &config::RendererConfig) -> Self {
+        match config.api.trim().to_ascii_lowercase().as_str() {
+            "glow" | "opengl" => Self::Glow,
+            "wgpu" => match WgpuBackend::parse(&config.backend) {
+                Some(backend) => Self::Wgpu(backend),
+                None => {
+                    eprintln!(
+                        "config: unknown wgpu backend '{}', using auto",
+                        config.backend
+                    );
+                    Self::Wgpu(WgpuBackend::Auto)
+                }
+            },
+            other => {
+                eprintln!("config: unknown renderer '{other}', using glow");
+                Self::Glow
+            }
+        }
+    }
+
+    fn to_config(self) -> config::RendererConfig {
+        match self {
+            Self::Glow => config::RendererConfig {
+                api: "glow".to_owned(),
+                backend: "auto".to_owned(),
+            },
+            Self::Wgpu(backend) => config::RendererConfig {
+                api: "wgpu".to_owned(),
+                backend: backend.as_str().to_owned(),
+            },
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Glow => "glow",
+            Self::Wgpu(WgpuBackend::Auto) => "wgpu:auto",
+            Self::Wgpu(WgpuBackend::Dx12) => "wgpu:dx12",
+            Self::Wgpu(WgpuBackend::Vulkan) => "wgpu:vulkan",
+            Self::Wgpu(WgpuBackend::Gl) => "wgpu:gl",
+            Self::Wgpu(WgpuBackend::Metal) => "wgpu:metal",
+        }
+    }
+
+    fn wgpu_backends(self) -> eframe::wgpu::Backends {
+        match self {
+            Self::Glow => eframe::wgpu::Backends::empty(),
+            Self::Wgpu(WgpuBackend::Auto) => {
+                eframe::wgpu::Backends::PRIMARY | eframe::wgpu::Backends::GL
+            }
+            Self::Wgpu(WgpuBackend::Dx12) => eframe::wgpu::Backends::DX12,
+            Self::Wgpu(WgpuBackend::Vulkan) => eframe::wgpu::Backends::VULKAN,
+            Self::Wgpu(WgpuBackend::Gl) => eframe::wgpu::Backends::GL,
+            Self::Wgpu(WgpuBackend::Metal) => eframe::wgpu::Backends::METAL,
+        }
+    }
+}
+
+fn renderer_plan(preferred: RendererChoice) -> Vec<RendererChoice> {
+    match preferred {
+        RendererChoice::Glow => vec![
+            RendererChoice::Glow,
+            RendererChoice::Wgpu(WgpuBackend::Auto),
+        ],
+        RendererChoice::Wgpu(WgpuBackend::Auto) => vec![
+            RendererChoice::Wgpu(WgpuBackend::Auto),
+            RendererChoice::Glow,
+        ],
+        RendererChoice::Wgpu(backend) => vec![
+            RendererChoice::Wgpu(backend),
+            RendererChoice::Glow,
+            RendererChoice::Wgpu(WgpuBackend::Auto),
+        ],
+    }
+}
+
+fn parse_plan(value: &str) -> Option<Vec<RendererChoice>> {
+    let plan: Vec<_> = value.split(',').filter_map(RendererChoice::parse).collect();
+    (!plan.is_empty()).then_some(plan)
+}
+
+fn base_options(window: Option<(i32, i32)>) -> eframe::NativeOptions {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([400.0, 400.0])
+        .with_min_inner_size([400.0, 400.0])
+        .with_max_inner_size([400.0, 400.0])
+        .with_resizable(false)
+        .with_minimize_button(false)
+        .with_maximize_button(false);
+    if let Some(icon) = app_icon::logo_icon_data(64) {
+        viewport = viewport.with_icon(icon);
+    }
+    if let Some((x, y)) = window {
+        viewport = viewport.with_position([x as f32, y as f32]);
+    }
+    eframe::NativeOptions {
+        viewport,
+        ..Default::default()
+    }
+}
+
+fn backend_name(backend: eframe::wgpu::Backend) -> &'static str {
+    match backend {
+        eframe::wgpu::Backend::Dx12 => "DX12",
+        eframe::wgpu::Backend::Vulkan => "Vulkan",
+        eframe::wgpu::Backend::Gl => "OpenGL",
+        eframe::wgpu::Backend::Metal => "Metal",
+        _ => "unknown",
+    }
+}
+
+fn build_app(
+    cc: &eframe::CreationContext<'_>,
+    renderer: String,
+    choice: RendererChoice,
+    mut config: AppConfig,
+    config_path: PathBuf,
+    instance_listener: Option<InstanceListener>,
+) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+    config.renderer = choice.to_config();
+    if let Err(error) = config::save(&config_path, &config) {
+        eprintln!(
+            "failed to persist renderer '{}' to {}: {error}",
+            choice.as_str(),
+            config_path.display()
+        );
+    }
+
+    let frame_cap = FrameCap::new(None);
+    Ok(Box::new(OverlayApp::new_with_config(
+        cc,
+        renderer,
+        frame_cap,
+        config,
+        config_path,
+        instance_listener,
+    )))
+}
+
+fn run_glow(
+    choice: RendererChoice,
+    config: AppConfig,
+    config_path: PathBuf,
+    instance_listener: Option<InstanceListener>,
+) -> eframe::Result {
+    let mut options = base_options(config.window.position());
+    options.renderer = eframe::Renderer::Glow;
+    options.glow_options.vsync = false;
+    options.glow_options.hardware_acceleration = eframe::egui_glow::HardwareAcceleration::Required;
+
+    eframe::run_native(
+        "Custom Desktop Overlay",
+        options,
+        Box::new(move |cc| {
+            let renderer = glow_renderer(cc)
+                .map(|name| format!("glow / OpenGL / {name}"))
+                .unwrap_or_else(|| "glow / OpenGL".to_owned());
+            build_app(cc, renderer, choice, config, config_path, instance_listener)
+        }),
+    )
+}
+
+fn run_wgpu(
+    choice: RendererChoice,
+    config: AppConfig,
+    config_path: PathBuf,
+    instance_listener: Option<InstanceListener>,
+) -> eframe::Result {
+    let mut options = base_options(config.window.position());
+    options.renderer = eframe::Renderer::Wgpu;
+    options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = choice.wgpu_backends();
+    }
+
+    eframe::run_native(
+        "Custom Desktop Overlay",
+        options,
+        Box::new(move |cc| {
+            let adapter_info = cc
+                .wgpu_render_state
+                .as_ref()
+                .map(|render_state| render_state.adapter.get_info());
+            if let Some(info) = &adapter_info
+                && info.device_type == eframe::wgpu::DeviceType::Cpu
+            {
+                return Err(std::io::Error::other("wgpu selected a software adapter").into());
+            }
+
+            let renderer = adapter_info
+                .as_ref()
+                .map(|info| format!("wgpu / {} / {}", backend_name(info.backend), info.name))
+                .unwrap_or_else(|| "wgpu".to_owned());
+            build_app(cc, renderer, choice, config, config_path, instance_listener)
+        }),
+    )
+}
+
+fn glow_renderer(cc: &eframe::CreationContext<'_>) -> Option<String> {
+    platform::glow_renderer_name(cc.gl.as_ref()?)
+}
+
+fn relaunch_with_plan(plan: &[RendererChoice]) -> eframe::Result {
+    let exe = env::current_exe().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+    let plan = plan
+        .iter()
+        .map(|choice| choice.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    std::process::Command::new(exe)
+        .env("CDO_RENDERER_PLAN", plan)
+        .spawn()
+        .map_err(|err| eframe::Error::AppCreation(Box::new(err)))?;
+    Ok(())
+}
+
+fn main() -> eframe::Result {
+    let (instance_guard, mut instance_listener) = match single_instance::start() {
+        single_instance::InstanceStart::Existing => return Ok(()),
+        single_instance::InstanceStart::Primary { guard, listener } => (guard, listener),
+    };
+
+    let config_path = config::default_path();
+    let loaded = config::load(&config_path);
+    if let Some(warning) = &loaded.warning {
+        eprintln!("config: {warning}");
+    }
+
+    let config = loaded.config;
+    let plan = env::var("CDO_RENDERER_PLAN")
+        .ok()
+        .and_then(|value| parse_plan(&value))
+        .unwrap_or_else(|| renderer_plan(RendererChoice::from_config(&config.renderer)));
+
+    let Some((current, remaining)) = plan.split_first() else {
+        platform::show_error("Не удалось определить ни один вариант рендера.");
+        return Ok(());
+    };
+    let current = *current;
+
+    let result = match current {
+        RendererChoice::Glow => run_glow(
+            current,
+            config.clone(),
+            config_path.clone(),
+            instance_listener.take(),
+        ),
+        RendererChoice::Wgpu(_) => run_wgpu(
+            current,
+            config.clone(),
+            config_path.clone(),
+            instance_listener.take(),
+        ),
+    };
+
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            eprintln!("renderer '{}' failed: {error}", current.as_str());
+            if !remaining.is_empty() {
+                // The fallback relaunch is a fresh primary instance, so release
+                // our single-instance listener and mutex before spawning it.
+                drop(instance_listener.take());
+                drop(instance_guard);
+                eprintln!(
+                    "trying fallback renderer '{}'",
+                    remaining
+                        .first()
+                        .map(|choice| choice.as_str())
+                        .unwrap_or("-")
+                );
+                return relaunch_with_plan(remaining);
+            }
+
+            platform::show_error(&format!(
+                "Не удалось запустить рендер '{}'.\n\n{error}",
+                current.as_str()
+            ));
+            Err(error)
+        }
+    }
+}
