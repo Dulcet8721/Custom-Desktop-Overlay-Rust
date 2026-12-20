@@ -636,6 +636,7 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.settings_visible = false;
         self.ui.cancel_hotkey_capture();
+        self.ui.pause_previews();
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {

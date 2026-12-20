@@ -63,7 +63,7 @@ struct GifPreview {
     current_frame: usize,
     /// Playback time accumulated only while the settings window is focused;
     /// unfocused frames leave it unchanged, pausing the animation.
-    elapsed_ms: u64,
+    elapsed: Duration,
     last_tick: Instant,
     was_focused: bool,
 }
@@ -112,6 +112,9 @@ pub struct PreviewCache {
     /// over the preview limits) so they are not decoded again every frame.
     animation_checked: HashSet<PathBuf>,
     errors: HashMap<PathBuf, String>,
+    /// Non-blocking animation-preview errors: the static preview still works
+    /// and may be evicted/reloaded independently.
+    animation_errors: HashMap<PathBuf, String>,
     pending: HashMap<PathBuf, u64>,
     next_generation: u64,
     access_clock: Cell<u64>,
@@ -155,6 +158,7 @@ impl PreviewCache {
             animation_focus: None,
             animation_checked: HashSet::new(),
             errors: HashMap::new(),
+            animation_errors: HashMap::new(),
             pending: HashMap::new(),
             next_generation: 0,
             access_clock: Cell::new(0),
@@ -193,7 +197,9 @@ impl PreviewCache {
         if self.animations.contains_key(&path)
             || self.pending.contains_key(&path)
             || self.errors.contains_key(&path)
-            || (self.textures.contains_key(&path) && self.animation_checked.contains(&path))
+            || (self.textures.contains_key(&path)
+                && (self.animation_checked.contains(&path)
+                    || self.animation_errors.contains_key(&path)))
         {
             return;
         }
@@ -230,6 +236,7 @@ impl PreviewCache {
         self.animations.remove(&path);
         self.animation_checked.remove(&path);
         self.errors.remove(&path);
+        self.animation_errors.remove(&path);
         self.pending.remove(&path);
         self.access.borrow_mut().remove(&path);
         self.request(path);
@@ -243,6 +250,7 @@ impl PreviewCache {
             && self.animations.is_empty()
             && self.animation_checked.is_empty()
             && self.errors.is_empty()
+            && self.animation_errors.is_empty()
             && self.pending.is_empty()
         {
             return;
@@ -252,6 +260,7 @@ impl PreviewCache {
         self.animation_focus = None;
         self.animation_checked.clear();
         self.errors.clear();
+        self.animation_errors.clear();
         self.pending.clear();
         self.access.borrow_mut().clear();
     }
@@ -292,8 +301,15 @@ impl PreviewCache {
                         egui::TextureOptions::LINEAR,
                     );
                     self.errors.remove(&result.path);
-                    if let Some(error) = payload.animation_error {
-                        self.errors.insert(result.path.clone(), error);
+                    if result.want_animation {
+                        match payload.animation_error {
+                            Some(error) => {
+                                self.animation_errors.insert(result.path.clone(), error);
+                            }
+                            None => {
+                                self.animation_errors.remove(&result.path);
+                            }
+                        }
                     }
                     self.touch(&result.path);
                     self.textures
@@ -324,7 +340,7 @@ impl PreviewCache {
                                 delays_ms: animation.delays_ms,
                                 texture,
                                 current_frame: 0,
-                                elapsed_ms: 0,
+                                elapsed: Duration::ZERO,
                                 last_tick: Instant::now(),
                                 was_focused: false,
                             },
@@ -356,6 +372,7 @@ impl PreviewCache {
         self.animations.retain(|path, _| keep.contains(path));
         self.animation_checked.retain(|path| keep.contains(path));
         self.errors.retain(|path, _| keep.contains(path));
+        self.animation_errors.retain(|path, _| keep.contains(path));
         self.pending.retain(|path, _| keep.contains(path));
         self.access
             .borrow_mut()
@@ -369,9 +386,22 @@ impl PreviewCache {
         Some(entry.clone())
     }
 
-    /// Last decode error for `path`, if any.
+    /// Last decode error for `path`, if any (a non-blocking animation error
+    /// is reported too when the static preview itself is still available).
     pub fn error(&self, path: &Path) -> Option<String> {
-        self.errors.get(path).cloned()
+        self.errors
+            .get(path)
+            .or_else(|| self.animation_errors.get(path))
+            .cloned()
+    }
+
+    /// Freeze animated preview playback while the settings window is hidden.
+    pub fn pause_animations(&mut self) {
+        let now = Instant::now();
+        for animation in self.animations.values_mut() {
+            animation.was_focused = false;
+            animation.last_tick = now;
+        }
     }
 
     /// True while a decode for `path` is queued or running.
@@ -398,16 +428,14 @@ impl PreviewCache {
                 animation.last_tick = now;
                 animation.was_focused = true;
             }
-            let delta_ms = now
-                .saturating_duration_since(animation.last_tick)
-                .as_millis() as u64;
-            animation.elapsed_ms = animation.elapsed_ms.saturating_add(delta_ms);
+            let delta = now.saturating_duration_since(animation.last_tick);
+            animation.elapsed = animation.elapsed.saturating_add(delta);
             animation.last_tick = now;
         } else {
             animation.was_focused = false;
             animation.last_tick = now;
         }
-        let elapsed = (animation.elapsed_ms % u64::from(total)) as u32;
+        let elapsed = (animation.elapsed.as_millis() % u128::from(total)) as u32;
         let mut frame = 0usize;
         let mut frame_start = 0u32;
         for (index, delay) in animation.delays_ms.iter().copied().enumerate() {

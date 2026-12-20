@@ -471,8 +471,18 @@ impl SettingsUi {
                     if visible {
                         self.request_preview(index);
                     }
-                    let focus = self.take_row_focus_request(index);
-                    self.profile_row(ui, index, action, focus, visible);
+                    let wants_focus = self.focus_profile_row == Some(self.profiles[index].id);
+                    if visible && wants_focus {
+                        self.focus_profile_row = None;
+                    }
+                    self.profile_row(
+                        ui,
+                        index,
+                        action,
+                        visible && wants_focus,
+                        visible,
+                        wants_focus,
+                    );
                 }
                 None => {
                     let Some(preview) = preview else {
@@ -486,8 +496,19 @@ impl SettingsUi {
                         if visible {
                             self.request_preview(preview.from);
                         }
-                        let focus = self.take_row_focus_request(preview.from);
-                        self.profile_row(ui, preview.from, action, focus, visible);
+                        let wants_focus =
+                            self.focus_profile_row == Some(self.profiles[preview.from].id);
+                        if visible && wants_focus {
+                            self.focus_profile_row = None;
+                        }
+                        self.profile_row(
+                            ui,
+                            preview.from,
+                            action,
+                            visible && wants_focus,
+                            visible,
+                            wants_focus,
+                        );
                     } else {
                         let (rect, _) = ui.allocate_exact_size(
                             vec2(ui.available_width(), ROW_HEIGHT),
@@ -528,18 +549,6 @@ impl SettingsUi {
         }
     }
 
-    fn take_row_focus_request(&mut self, index: usize) -> bool {
-        let Some(profile) = self.profiles.get(index) else {
-            return false;
-        };
-        if self.focus_profile_row == Some(profile.id) {
-            self.focus_profile_row = None;
-            true
-        } else {
-            false
-        }
-    }
-
     pub(super) fn profile_row(
         &self,
         ui: &mut egui::Ui,
@@ -547,6 +556,7 @@ impl SettingsUi {
         action: &mut Option<ProfileAction>,
         request_focus: bool,
         visible: bool,
+        scroll_to_focus: bool,
     ) {
         let data = self.row_data(index, visible);
         let profile_id = data.id;
@@ -558,6 +568,9 @@ impl SettingsUi {
                 vec2(ui.available_width(), ROW_HEIGHT),
                 Sense::click_and_drag(),
             );
+            if scroll_to_focus {
+                ui.scroll_to_rect(rect, None);
+            }
             let visuals = ui.visuals().clone();
             let look = RowLook {
                 selected: data.selected,

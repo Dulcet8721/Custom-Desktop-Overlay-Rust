@@ -466,14 +466,19 @@ impl SettingsUi {
         self.profiles.iter().position(|profile| profile.id == id)
     }
 
-    /// True when at least one enabled hotkey is configured and not known to
-    /// have failed OS registration (so it can restore a hidden window).
+    /// True when the enabled `toggle_settings_window` hotkey is configured
+    /// and not known to have failed OS registration, so it can restore a
+    /// hidden settings window.
     pub fn has_restorable_hotkey(&self) -> bool {
-        let bindings = self.desired_hotkey_bindings();
-        !bindings.is_empty()
-            && bindings
-                .iter()
-                .any(|binding| !self.hotkey_registration_errors.contains_key(&binding.id))
+        self.desired_hotkey_bindings().iter().any(|binding| {
+            binding.id == HOTKEY_ACTION_TOGGLE_SETTINGS
+                && !self.hotkey_registration_errors.contains_key(&binding.id)
+        })
+    }
+
+    /// Freeze animated previews when the settings window is hidden.
+    pub fn pause_previews(&mut self) {
+        self.previews.pause_animations();
     }
 
     /// Index of the active profile in the current list, if any.
