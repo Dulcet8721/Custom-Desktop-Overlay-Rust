@@ -502,7 +502,9 @@ pub fn format_config(config: &AppConfig) -> String {
         config.general.auto_switch_profiles,
     );
     key_string(&mut out, "fallback_mode", &config.general.fallback_mode);
-    if let Some(profile) = config.general.fallback_profile {
+    if config.general.fallback_mode == "show_profile"
+        && let Some(profile) = config.general.fallback_profile
+    {
         key_int(&mut out, "fallback_profile", profile_id_i64(profile));
     }
     key_bool(&mut out, "previews", config.general.previews);

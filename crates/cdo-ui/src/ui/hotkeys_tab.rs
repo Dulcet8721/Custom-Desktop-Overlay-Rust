@@ -378,7 +378,7 @@ pub(super) fn hotkey_row(
             } else if hotkey.enabled {
                 key_response.on_hover_text("Click to capture · right-click to clear");
             } else {
-                key_response.on_hover_text("Enable to capture · right-click to clear");
+                key_response.on_disabled_hover_text("Enable to capture · right-click to clear");
             }
         });
     });

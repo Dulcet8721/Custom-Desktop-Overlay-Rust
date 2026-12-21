@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, HANDLE, HINSTANCE, HMODULE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT,
-    WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Direct3D::Fxc::{
     D3DCOMPILE_ENABLE_STRICTNESS, D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile,
@@ -523,10 +523,19 @@ impl GpuOverlay {
             return false;
         };
 
-        let (scaled_w, scaled_h) = geometry::scaled_size(image_width, image_height, request.scale);
+        let (mut scaled_w, mut scaled_h) =
+            geometry::scaled_size(image_width, image_height, request.scale);
         if scaled_w <= 0 || scaled_h <= 0 {
             self.clear_resources();
             return false;
+        }
+        // DXGI swap chains are capped at 16384 px per side; shrink the quad
+        // proportionally to fit instead of cropping a larger scaled image.
+        let longest = scaled_w.max(scaled_h);
+        if longest > 16_384 {
+            let factor = 16_384.0 / longest as f32;
+            scaled_w = (scaled_w as f32 * factor).round().clamp(1.0, 16_384.0) as i32;
+            scaled_h = (scaled_h as f32 * factor).round().clamp(1.0, 16_384.0) as i32;
         }
 
         // Size the window and its swap chain to the currently scaled image
@@ -535,8 +544,8 @@ impl GpuOverlay {
         // the swap chain once, while changing only the offset/monitor still
         // moves the window without redrawing or reallocating. DXGI swap chains
         // are capped at 16384 px per side.
-        let window_width = (scaled_w as u32).clamp(1, 16_384);
-        let window_height = (scaled_h as u32).clamp(1, 16_384);
+        let window_width = scaled_w as u32;
+        let window_height = scaled_h as u32;
         let (window_x, window_y) = geometry::overlay_origin_for_size(
             monitor,
             window_width as i32,
@@ -1346,20 +1355,27 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>, ack_rx
     let mut applied_version = 0u64;
     let mut last_request: Option<OverlayRequest> = None;
     let mut watcher: Option<DirWatcher> = None;
+    let mut retry_without_watcher = false;
     let mut quitting = false;
 
     while !quitting {
         // Sleep until a window message arrives or the watched directory
         // changes. With no watcher armed this is a plain message wait, so idle
-        // CPU usage is zero and there is no periodic polling.
+        // CPU usage is zero and there is no periodic polling; if even arming a
+        // watcher failed (for example a missing drive), retry once per second.
         let handles: Vec<HANDLE> = watcher.iter().map(|w| w.handle).collect();
+        let timeout = if retry_without_watcher {
+            1_000
+        } else {
+            INFINITE
+        };
         // SAFETY: handles stay valid while `watcher` is alive; the call only
         // waits and does not access memory after returning.
         let wait = unsafe {
             MsgWaitForMultipleObjects(
                 (!handles.is_empty()).then_some(handles.as_slice()),
                 false,
-                INFINITE,
+                timeout,
                 QS_ALLINPUT,
             )
         };
@@ -1368,6 +1384,7 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>, ack_rx
             break;
         }
         let directory_changed = !handles.is_empty() && wait == WAIT_OBJECT_0;
+        let retry_due = retry_without_watcher && wait == WAIT_TIMEOUT;
 
         let mut message = MSG::default();
         loop {
@@ -1413,7 +1430,7 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>, ack_rx
                 continue;
             };
             last_request = Some(request.clone());
-            apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
+            retry_without_watcher = apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
         }
         if quitting {
             break;
@@ -1429,8 +1446,10 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>, ack_rx
                 watcher = None;
             }
             if let Some(request) = last_request.clone() {
-                apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
+                retry_without_watcher = apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
             }
+        } else if retry_due && let Some(request) = last_request.clone() {
+            retry_without_watcher = apply_and_manage_watcher(&mut gpu, &request, &mut watcher);
         }
     }
 
@@ -1439,12 +1458,13 @@ fn overlay_thread(mailbox: Arc<Mailbox>, ready_tx: Sender<Option<isize>>, ack_rx
 
 /// Applies `request` and arms or releases the directory watcher: on failure
 /// the nearest existing ancestor directory is watched for changes, on success
-/// (or when nothing is shown) the watcher is dropped.
+/// (or when nothing is shown) the watcher is dropped. Returns `true` when the
+/// failed request has no watcher at all and must be retried on a timer.
 fn apply_and_manage_watcher(
     gpu: &mut GpuOverlay,
     request: &OverlayRequest,
     watcher: &mut Option<DirWatcher>,
-) {
+) -> bool {
     let failed = gpu.apply(request);
     if failed {
         let path = request.image.as_deref();
@@ -1456,7 +1476,7 @@ fn apply_and_manage_watcher(
             *watcher = path.and_then(DirWatcher::arm);
             if watcher.is_none() {
                 tracing::warn!("overlay: could not watch the image directory for changes");
-                return;
+                return true;
             }
             // Close the tiny gap between the failed decode and arming the
             // watch: if the file already appeared, show it now instead of
@@ -1465,7 +1485,9 @@ fn apply_and_manage_watcher(
                 *watcher = None;
             }
         }
+        false
     } else {
         *watcher = None;
+        false
     }
 }

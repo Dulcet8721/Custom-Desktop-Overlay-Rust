@@ -242,6 +242,7 @@ impl PreviewCache {
                     Instant::now(),
                 ),
             );
+            self.ctx.request_repaint_after(ERROR_RETRY_INTERVAL);
             return;
         };
         self.pending.insert(path.clone(), generation);
@@ -258,6 +259,7 @@ impl PreviewCache {
                 path,
                 ("image decoder is not running".to_owned(), Instant::now()),
             );
+            self.ctx.request_repaint_after(ERROR_RETRY_INTERVAL);
         }
     }
 
@@ -340,6 +342,7 @@ impl PreviewCache {
                             Some(error) => {
                                 self.animation_errors
                                     .insert(result.path.clone(), (error, Instant::now()));
+                                self.ctx.request_repaint_after(ERROR_RETRY_INTERVAL);
                             }
                             None => {
                                 self.animation_errors.remove(&result.path);
@@ -398,6 +401,7 @@ impl PreviewCache {
                     let error = error.to_string();
                     tracing::warn!(path = %result.path.display(), %error, "image: preview failed");
                     self.errors.insert(result.path, (error, Instant::now()));
+                    self.ctx.request_repaint_after(ERROR_RETRY_INTERVAL);
                 }
             }
         }

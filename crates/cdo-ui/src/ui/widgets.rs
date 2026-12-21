@@ -188,12 +188,13 @@ pub(super) fn with_wrapped_tooltip(response: egui::Response, lines: &[&str]) -> 
     if lines.is_empty() {
         return response;
     }
-    response.on_hover_ui(|ui| {
+    let show = |ui: &mut egui::Ui| {
         ui.set_max_width(TOOLTIP_WIDTH);
         for line in lines {
             ui.label(*line);
         }
-    })
+    };
+    response.on_hover_ui(show).on_disabled_hover_ui(show)
 }
 
 /// Profile-row tooltip anchored to the row instead of following the pointer.
