@@ -48,14 +48,14 @@ pub struct RendererConfig {
     pub backend: String,
 }
 
-/// Saved settings-window position (top-left in logical screen coordinates).
+/// Saved settings-window position (outer top-left in physical screen pixels).
 /// Both values are omitted until the window has actually been placed.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
-    /// Horizontal position in logical points, once placed.
+    /// Horizontal position in physical screen pixels, once placed.
     pub x: Option<i32>,
-    /// Vertical position in logical points, once placed.
+    /// Vertical position in physical screen pixels, once placed.
     pub y: Option<i32>,
 }
 
@@ -361,10 +361,15 @@ pub fn save(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
     let tmp = temp_path(path);
     let backup = backup_path(path);
 
-    {
+    let write_result = (|| -> io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
     }
 
     if path.exists() {

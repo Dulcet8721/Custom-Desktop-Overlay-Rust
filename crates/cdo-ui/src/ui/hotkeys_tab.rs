@@ -30,6 +30,9 @@ pub(super) enum CaptureShortcutError {
     /// Win/Super is not representable in captured egui modifiers.
     #[error("Win shortcuts are not supported in UI")]
     WinNotSupported,
+    /// Numpad keys share egui::Key values with the top-row keys.
+    #[error("Numpad shortcuts are not supported in UI")]
+    NumpadNotSupported,
 }
 
 /// Result of looking at one frame of keyboard/pointer input while capturing.
@@ -145,10 +148,31 @@ pub(super) fn captured_shortcut(
 /// cancel capture (the caller ignores a repeated click there; right-clicks are
 /// handled before this). A click anywhere else or plain Esc cancels capture
 /// (the click is left in the input so the clicked widget still works).
+fn numpad_bit_for_key(key: egui::Key) -> Option<u16> {
+    match key {
+        egui::Key::Num0 => Some(1 << 0),
+        egui::Key::Num1 => Some(1 << 1),
+        egui::Key::Num2 => Some(1 << 2),
+        egui::Key::Num3 => Some(1 << 3),
+        egui::Key::Num4 => Some(1 << 4),
+        egui::Key::Num5 => Some(1 << 5),
+        egui::Key::Num6 => Some(1 << 6),
+        egui::Key::Num7 => Some(1 << 7),
+        egui::Key::Num8 => Some(1 << 8),
+        egui::Key::Num9 => Some(1 << 9),
+        egui::Key::Plus => Some(1 << 10),
+        egui::Key::Minus => Some(1 << 11),
+        egui::Key::Slash => Some(1 << 13),
+        egui::Key::Period => Some(1 << 14),
+        _ => None,
+    }
+}
+
 pub(super) fn take_capture_input(
     input: &mut egui::InputState,
     capture_rect: Option<Rect>,
     win_held: bool,
+    numpad_down: u16,
 ) -> CaptureInput {
     let mut outcome = CaptureInput::None;
     let mut pointer_outside = false;
@@ -192,6 +216,10 @@ pub(super) fn take_capture_input(
             }
             if win_down {
                 outcome = CaptureInput::Invalid(CaptureShortcutError::WinNotSupported);
+                return false;
+            }
+            if numpad_bit_for_key(*key).is_some_and(|bit| numpad_down & bit != 0) {
+                outcome = CaptureInput::Invalid(CaptureShortcutError::NumpadNotSupported);
                 return false;
             }
             outcome = match captured_shortcut(mapped, *modifiers) {
@@ -634,7 +662,12 @@ impl SettingsUi {
     }
 
     /// Process one frame of keyboard input while a hotkey field is capturing.
-    pub fn process_hotkey_capture(&mut self, ctx: &egui::Context, win_down: bool) {
+    pub fn process_hotkey_capture(
+        &mut self,
+        ctx: &egui::Context,
+        win_down: bool,
+        numpad_down: u16,
+    ) {
         let Some(slot) = self.hotkey_capture else {
             return;
         };
@@ -644,7 +677,8 @@ impl SettingsUi {
             return;
         }
         let capture_rect = self.hotkey_capture_rect;
-        let outcome = ctx.input_mut(|input| take_capture_input(input, capture_rect, win_down));
+        let outcome =
+            ctx.input_mut(|input| take_capture_input(input, capture_rect, win_down, numpad_down));
         match outcome {
             CaptureInput::None => {}
             CaptureInput::Cancel => self.cancel_hotkey_capture(),

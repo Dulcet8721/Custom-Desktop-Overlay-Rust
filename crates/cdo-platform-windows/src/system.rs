@@ -49,6 +49,72 @@ pub fn win_modifier_down() -> bool {
     }
 }
 
+/// Bitmask of currently pressed numpad keys (see Platform::numpad_keys_down).
+pub fn numpad_keys_down() -> u16 {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetAsyncKeyState, VK_ADD, VK_DECIMAL, VK_DIVIDE, VK_MULTIPLY, VK_NUMPAD0, VK_NUMPAD1,
+            VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8,
+            VK_NUMPAD9, VK_SUBTRACT,
+        };
+        let keys = [
+            VK_NUMPAD0,
+            VK_NUMPAD1,
+            VK_NUMPAD2,
+            VK_NUMPAD3,
+            VK_NUMPAD4,
+            VK_NUMPAD5,
+            VK_NUMPAD6,
+            VK_NUMPAD7,
+            VK_NUMPAD8,
+            VK_NUMPAD9,
+            VK_ADD,
+            VK_SUBTRACT,
+            VK_MULTIPLY,
+            VK_DIVIDE,
+            VK_DECIMAL,
+        ];
+        let mut mask = 0u16;
+        for (bit, key) in keys.into_iter().enumerate() {
+            // SAFETY: GetAsyncKeyState is a simple key-state query.
+            if (unsafe { GetAsyncKeyState(key.0 as i32) } as u16 & 0x8000) != 0 {
+                mask |= 1 << bit;
+            }
+        }
+        mask
+    }
+
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// Move a native window to physical screen coordinates.
+pub fn set_window_position(window: raw_window_handle::RawWindowHandle, x: i32, y: i32) {
+    let raw_window_handle::RawWindowHandle::Win32(handle) = window else {
+        return;
+    };
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let hwnd = HWND(handle.hwnd.get() as *mut std::ffi::c_void);
+    // SAFETY: hwnd came from winit's live window and SetWindowPos only moves it.
+    let _ = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        )
+    };
+}
+
 /// Readable GL_RENDERER name for logs. Kept in the platform module so the
 /// single OpenGL FFI call of the application stays at the platform boundary.
 pub fn opengl_renderer_name(gl: &glow::Context) -> Option<String> {

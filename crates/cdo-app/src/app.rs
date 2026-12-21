@@ -105,6 +105,11 @@ impl App {
             .window_handle()
             .ok()
             .map(|handle| NativeWindowHandle::new(handle.as_raw()));
+        if let Some(handle) = window_handle
+            && let Some((x, y)) = config.window.position()
+        {
+            platform.set_window_position(handle, x, y);
+        }
 
         let monitors = platform.list_monitors();
         tracing::info!(count = monitors.len(), "monitors: detected");
@@ -207,6 +212,7 @@ impl App {
         } else {
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         Self {
@@ -729,11 +735,15 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Track the outer top-left in logical points; it is saved on exit and
-        // passed back to ViewportBuilder::with_position on the next launch.
-        if let Some(rect) = ctx.input(|input| input.viewport().outer_rect) {
+        // Track the outer top-left in physical pixels so restoring works
+        // across monitors with different DPI scales and egui zoom.
+        if let Some((x, y)) = ctx.input(|input| {
+            let rect = input.viewport().outer_rect?;
+            let ppp = input.pixels_per_point;
+            Some((rect.min.x * ppp, rect.min.y * ppp))
+        }) {
             self.ui
-                .set_window_position((rect.min.x.round() as i32, rect.min.y.round() as i32));
+                .set_window_position((x.round() as i32, y.round() as i32));
         }
 
         self.poll_image_dialog();
@@ -769,8 +779,15 @@ impl eframe::App for App {
         self.process_process_events();
         if self.settings_visible {
             self.ui.process_hotkey_field_right_clicks(ctx);
-            let win_down = self.platform.win_modifier_down();
-            self.ui.process_hotkey_capture(ctx, win_down);
+            let (win_down, numpad_down) = if self.ui.hotkey_capture_active() {
+                (
+                    self.platform.win_modifier_down(),
+                    self.platform.numpad_keys_down(),
+                )
+            } else {
+                (false, 0)
+            };
+            self.ui.process_hotkey_capture(ctx, win_down, numpad_down);
         }
 
         let monitor_event = self

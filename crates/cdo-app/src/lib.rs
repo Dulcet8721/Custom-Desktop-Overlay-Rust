@@ -157,7 +157,7 @@ fn parse_plan(value: &str) -> Option<Vec<RendererChoice>> {
     (!plan.is_empty()).then_some(plan)
 }
 
-fn base_options(window: Option<(i32, i32)>) -> eframe::NativeOptions {
+fn base_options() -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([400.0, 400.0])
         .with_min_inner_size([400.0, 400.0])
@@ -167,16 +167,14 @@ fn base_options(window: Option<(i32, i32)>) -> eframe::NativeOptions {
         .with_maximize_button(false)
         // The app starts in the tray; the settings window is shown from the
         // tray, the toggle-settings hotkey or a second launch.
-        .with_visible(false);
+        .with_visible(false)
+        .with_active(false);
     if let Some(icon) = cdo_core::icon::logo_icon_image(64) {
         viewport = viewport.with_icon(egui::IconData {
             rgba: icon.rgba,
             width: icon.width,
             height: icon.height,
         });
-    }
-    if let Some((x, y)) = window {
-        viewport = viewport.with_position([x as f32, y as f32]);
     }
     eframe::NativeOptions {
         viewport,
@@ -244,7 +242,7 @@ fn run_glow(
     platform: PlatformHandle,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
-    let mut options = base_options(config.window.position());
+    let mut options = base_options();
     options.renderer = eframe::Renderer::Glow;
     options.glow_options.vsync = false;
     options.glow_options.hardware_acceleration = eframe::egui_glow::HardwareAcceleration::Required;
@@ -278,7 +276,7 @@ fn run_wgpu(
     platform: PlatformHandle,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
-    let mut options = base_options(config.window.position());
+    let mut options = base_options();
     options.renderer = eframe::Renderer::Wgpu;
     options.wgpu_options.surface.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
 

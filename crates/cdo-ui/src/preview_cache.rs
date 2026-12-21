@@ -304,9 +304,8 @@ impl PreviewCache {
     /// pending markers). In-flight results are ignored. Used when previews
     /// are switched off in General.
     pub fn clear(&mut self) {
-        if !self.pending.is_empty() {
-            self.epoch.fetch_add(1, Ordering::AcqRel);
-        }
+        // Cancel even jobs whose pending entry was already dropped by retain.
+        self.epoch.fetch_add(1, Ordering::AcqRel);
         // Drop any results that arrived for cleared/disabled previews.
         while self.rx.try_recv().is_ok() {}
         if self.textures.is_empty()
@@ -477,6 +476,11 @@ impl PreviewCache {
         self.animations_suspended = true;
         let now = Instant::now();
         for animation in self.animations.values_mut() {
+            if !animation.paused {
+                animation.elapsed = animation
+                    .elapsed
+                    .saturating_add(now.saturating_duration_since(animation.last_tick));
+            }
             animation.paused = true;
             animation.last_tick = now;
         }
@@ -484,6 +488,9 @@ impl PreviewCache {
 
     /// Allow animated preview playback again after the window is shown.
     pub fn resume_animations(&mut self) {
+        if !self.animations_suspended {
+            return;
+        }
         self.animations_suspended = false;
         let now = Instant::now();
         for animation in self.animations.values_mut() {
@@ -523,6 +530,11 @@ impl PreviewCache {
                 animation.last_tick = now;
             }
         } else {
+            if !animation.paused {
+                animation.elapsed = animation
+                    .elapsed
+                    .saturating_add(now.saturating_duration_since(animation.last_tick));
+            }
             animation.paused = true;
             animation.last_tick = now;
         }

@@ -70,6 +70,15 @@ pub trait Platform: Send + Sync + 'static {
         false
     }
 
+    /// Bitmask of physically held numpad keys: bits 0..=9 = digits,
+    /// 10 = add, 11 = subtract, 12 = multiply, 13 = divide, 14 = decimal.
+    fn numpad_keys_down(&self) -> u16 {
+        0
+    }
+
+    /// Move an existing native window to physical screen coordinates.
+    fn set_window_position(&self, _window: NativeWindowHandle, _x: i32, _y: i32) {}
+
     /// Enumerate currently detected monitors.
     fn list_monitors(&self) -> Vec<MonitorInfo>;
 

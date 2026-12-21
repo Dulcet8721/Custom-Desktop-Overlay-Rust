@@ -222,7 +222,18 @@ impl Drop for Backend {
             let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            // Give the overlay thread a short grace period to exit if idle, but
+            // never block app exit on a long image/animation decode.
+            let (done_tx, done_rx) = mpsc::channel();
+            let spawned = std::thread::Builder::new()
+                .name("cdo-overlay-join".to_owned())
+                .spawn(move || {
+                    let _ = thread.join();
+                    let _ = done_tx.send(());
+                });
+            if spawned.is_ok() {
+                let _ = done_rx.recv_timeout(Duration::from_millis(250));
+            }
         }
     }
 }
