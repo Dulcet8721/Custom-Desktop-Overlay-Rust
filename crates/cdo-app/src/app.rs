@@ -60,6 +60,15 @@ pub struct App {
     quit_requested: bool,
     settings_visible: bool,
     previews_paused: bool,
+    /// True while the settings window is DWM-cloaked until a painted frame
+    /// is ready, preventing the blank/white flash when showing or starting.
+    window_cloaked: bool,
+    /// Set after a visible UI frame was painted; the cloak is released on the
+    /// next logic pass so the compositor only presents finished content.
+    painted_visible: bool,
+    /// Keep painting one final frame on the hide transition instead of
+    /// clearing the just-hidden window to the background color.
+    hide_frame_pending: bool,
     /// Physical window position to apply through egui on platforms without
     /// native SetWindowPos support.
     pending_window_position: Option<(i32, i32)>,
@@ -78,6 +87,7 @@ impl App {
         platform: PlatformHandle,
         config: AppConfig,
         config_path: PathBuf,
+        startup_warning: Option<String>,
         instance_listener: Option<Box<dyn InstanceListener>>,
     ) -> Self {
         Self::build(
@@ -87,6 +97,7 @@ impl App {
             platform,
             config,
             Some(config_path),
+            startup_warning,
             true,
             instance_listener,
         )
@@ -100,6 +111,7 @@ impl App {
         platform: PlatformHandle,
         config: AppConfig,
         config_path: Option<PathBuf>,
+        startup_warning: Option<String>,
         enable_overlay: bool,
         instance_listener: Option<Box<dyn InstanceListener>>,
     ) -> Self {
@@ -135,6 +147,9 @@ impl App {
 
         let dark_theme = config.general.theme != "light";
         let mut ui = SettingsUi::new(cc, config, config_path, monitors);
+        if let Some(warning) = startup_warning {
+            ui.show_info_dialog(warning);
+        }
 
         // Resolve the current foreground process once before the first overlay
         // request, so a process-bound profile with `hide_overlay` fallback does
@@ -205,21 +220,22 @@ impl App {
         // immediately so the app cannot become inaccessible.
         let can_restore_initially =
             tray_service.is_some() || (hotkey_service.is_some() && ui.has_restorable_hotkey());
-        let start_hidden = enable_overlay && can_restore_initially;
+        // A startup warning (for example a recovered configuration) is shown
+        // as a modal dialog, so the settings window must be visible for it.
+        let start_hidden = enable_overlay && can_restore_initially && !ui.has_dialogs();
+        // Keep the window cloaked until a visible frame has actually been
+        // painted; eframe applies Visible(true) before the first painted frame.
+        if let Some(handle) = window_handle {
+            platform.hide_window_before_first_frame(handle);
+        }
         if start_hidden {
-            // eframe unconditionally calls `set_visible(true)` after painting
-            // the first frame; ask the platform to keep that frame invisible
-            // and hide the window again in the same frame. The hide is
-            // released on the first explicit show.
-            if let Some(handle) = window_handle {
-                platform.hide_window_before_first_frame(handle);
-            }
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         } else {
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(true));
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            cc.egui_ctx.request_repaint();
         }
 
         Self {
@@ -242,6 +258,9 @@ impl App {
             quit_requested: false,
             settings_visible: !start_hidden,
             previews_paused: start_hidden,
+            window_cloaked: true,
+            painted_visible: false,
+            hide_frame_pending: false,
             pending_window_position,
             last_monitor_refresh: Instant::now(),
             frame_cap,
@@ -338,7 +357,8 @@ impl App {
                         .and_then(|name| name.to_str())
                         .and_then(profile_switch::normalize_process_name);
                     if let Some(process) = process {
-                        self.ui.set_profile_process_by_id(profile_id, Some(process));
+                        self.ui
+                            .set_profile_process_by_id_from_exe(profile_id, Some(process));
                     }
                 }
             }
@@ -667,7 +687,14 @@ impl App {
         }
         for event in events {
             match event {
-                InstanceEvent::ShowSettings => self.show_settings_window(ctx),
+                InstanceEvent::ShowSettings => {
+                    self.show_settings_window(ctx);
+                    // Same single-OK notice as the old CDO version; queued so
+                    // it never replaces another still-open modal dialog.
+                    self.ui.show_info_dialog(
+                        "The program is already running. The settings window has been restored",
+                    );
+                }
             }
         }
     }
@@ -677,6 +704,10 @@ impl App {
     fn hide_settings_window(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.settings_visible = false;
+        self.painted_visible = false;
+        // Paint one final frame while the window is still visible so the
+        // native hide animation never shows a cleared/black frame.
+        self.hide_frame_pending = true;
         self.close_process_picker(ctx);
         self.ui.cancel_hotkey_capture();
         self.ui.pause_previews();
@@ -685,18 +716,25 @@ impl App {
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {
+        let was_visible = self.settings_visible;
         self.ui.resume_previews();
         self.previews_paused = false;
-        // Release the platform hide applied before the first frame, then show
-        // and focus the window (also covers the "visible but in the
-        // background" case, like the old implementation).
-        if let Some(handle) = self.window_handle {
-            self.platform.release_hidden_window(handle);
+        if !was_visible {
+            // Cloak before showing and release only after a frame has been
+            // painted, avoiding a blank/white flash on activation.
+            if let Some(handle) = self.window_handle {
+                self.platform.hide_window_before_first_frame(handle);
+            }
+            self.window_cloaked = true;
+            self.painted_visible = false;
+            self.hide_frame_pending = false;
+            self.settings_visible = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        // Also covers the "visible but in the background" case, like the old
+        // implementation.
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
-        self.settings_visible = true;
     }
 
     /// Same semantics as the `toggle_settings_window` hotkey and old CDO:
@@ -745,7 +783,24 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // Match the settings panel fill instead of eframe's translucent dark
+        // default; visible during resize/hide transitions.
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.window_cloaked && self.painted_visible {
+            if let Some(handle) = self.window_handle {
+                self.platform.release_hidden_window(handle);
+            }
+            self.window_cloaked = false;
+        }
+        if self.window_cloaked && self.settings_visible {
+            // Keep frames coming until the first visible pass has painted;
+            // the cloak is released on the following logic pass.
+            ctx.request_repaint_after(Duration::from_millis(1));
+        }
         if let Some((x, y)) = self.pending_window_position.take() {
             let ppp = ctx.input(|input| input.pixels_per_point);
             if ppp > 0.0 {
@@ -818,7 +873,7 @@ impl eframe::App for App {
         self.process_tray_events(ctx);
         self.process_hotkey_events(ctx);
         self.process_process_events();
-        if self.settings_visible {
+        if self.settings_visible && !self.ui.has_dialogs() && !self.ui.process_picker_open() {
             self.ui.process_hotkey_field_right_clicks(ctx);
             let (win_down, numpad_down) = if self.ui.hotkey_capture_active() {
                 (
@@ -876,13 +931,17 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if !self.settings_visible {
+        if !self.settings_visible && !self.hide_frame_pending {
             // On Windows eframe may still call ui() for a hidden window; skip
             // all settings layout/decoding work and keep hotkeys unsuspended.
             self.ui.cancel_hotkey_capture();
             return;
         }
+        self.hide_frame_pending = false;
         self.ui.show(ui);
+        if self.settings_visible {
+            self.painted_visible = true;
+        }
         let ctx = ui.ctx().clone();
         self.handle_ui_requests(&ctx);
         self.sync_hotkeys();

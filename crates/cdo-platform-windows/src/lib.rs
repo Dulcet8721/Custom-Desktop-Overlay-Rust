@@ -47,10 +47,6 @@ impl OverlayService for WindowsOverlay {
 }
 
 impl Platform for WindowsPlatform {
-    fn show_error(&self, message: &str) {
-        system::show_error(message);
-    }
-
     fn choose_image_file(&self) -> Option<PathBuf> {
         system::choose_image_file()
     }

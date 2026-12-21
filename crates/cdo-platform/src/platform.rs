@@ -33,9 +33,6 @@ impl NativeWindowHandle {
 /// Set of OS services used by the application. Implementations are safe and
 /// contain all platform-specific code behind these traits.
 pub trait Platform: Send + Sync + 'static {
-    /// Show a blocking native error dialog.
-    fn show_error(&self, message: &str);
-
     /// Native "pick an image file" dialog.
     fn choose_image_file(&self) -> Option<PathBuf>;
 

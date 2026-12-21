@@ -24,10 +24,6 @@ struct StubGuard;
 impl InstanceGuard for StubGuard {}
 
 impl Platform for StubPlatform {
-    fn show_error(&self, message: &str) {
-        tracing::warn!("{message}");
-    }
-
     fn choose_image_file(&self) -> Option<PathBuf> {
         None
     }

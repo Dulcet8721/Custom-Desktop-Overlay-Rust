@@ -200,9 +200,10 @@ fn build_app(
     platform: PlatformHandle,
     mut config: AppConfig,
     config_path: PathBuf,
-    recovered: bool,
+    startup_warning: Option<String>,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
+    let recovered = startup_warning.is_some();
     let next_renderer = choice.to_config();
     let renderer_changed = config.renderer.api != next_renderer.api
         || config.renderer.backend != next_renderer.backend;
@@ -230,6 +231,7 @@ fn build_app(
         platform,
         config,
         config_path,
+        startup_warning,
         instance_listener,
     )))
 }
@@ -238,7 +240,7 @@ fn run_glow(
     choice: RendererChoice,
     config: AppConfig,
     config_path: PathBuf,
-    recovered: bool,
+    startup_warning: Option<String>,
     platform: PlatformHandle,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
@@ -261,7 +263,7 @@ fn run_glow(
                 platform,
                 config,
                 config_path,
-                recovered,
+                startup_warning,
                 instance_listener,
             )
         }),
@@ -272,7 +274,7 @@ fn run_wgpu(
     choice: RendererChoice,
     config: AppConfig,
     config_path: PathBuf,
-    recovered: bool,
+    startup_warning: Option<String>,
     platform: PlatformHandle,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
@@ -309,7 +311,7 @@ fn run_wgpu(
                 platform,
                 config,
                 config_path,
-                recovered,
+                startup_warning,
                 instance_listener,
             )
         }),
@@ -350,14 +352,8 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
     let loaded = config::load(&config_path);
     if let Some(warning) = &loaded.warning {
         tracing::warn!(%warning, "config");
-        // A fallback relaunch inherits CDO_RENDERER_PLAN; the parent process
-        // already showed the same recovery warning.
-        if env::var_os("CDO_RENDERER_PLAN").is_none() {
-            platform.show_error(warning);
-        }
     }
-
-    let recovered = loaded.warning.is_some();
+    let startup_warning = loaded.warning;
     let config = loaded.config;
     let plan = env::var("CDO_RENDERER_PLAN")
         .ok()
@@ -365,7 +361,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
         .unwrap_or_else(|| renderer_plan(RendererChoice::from_config(&config.renderer)));
 
     let Some((current, remaining)) = plan.split_first() else {
-        platform.show_error("Не удалось определить ни один вариант рендера.");
+        tracing::error!("no renderer option could be selected");
         return Ok(());
     };
     let current = *current;
@@ -375,7 +371,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
             current,
             config.clone(),
             config_path.clone(),
-            recovered,
+            startup_warning.clone(),
             platform.clone(),
             instance_listener.take(),
         ),
@@ -383,7 +379,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
             current,
             config.clone(),
             config_path.clone(),
-            recovered,
+            startup_warning.clone(),
             platform.clone(),
             instance_listener.take(),
         ),
@@ -411,18 +407,16 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
                             %error,
                             "fallback renderer failed to start"
                         );
-                        platform.show_error(&format!(
-                            "Не удалось запустить запасной рендер '{fallback}'.\n\n{error}"
-                        ));
                         Err(error)
                     }
                 };
             }
 
-            platform.show_error(&format!(
-                "Не удалось запустить рендер '{}'.\n\n{error}",
-                current.as_str()
-            ));
+            tracing::error!(
+                renderer = current.as_str(),
+                %error,
+                "renderer failed and no fallback is left"
+            );
             Err(error)
         }
     }

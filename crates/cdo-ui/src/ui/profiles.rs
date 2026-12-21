@@ -580,9 +580,11 @@ impl SettingsUi {
             let (name_truncated, subtitle_truncated) =
                 paint_profile_row(ui.painter(), rect, &visuals, &data, look);
 
+            let drag_started = response.drag_started_by(egui::PointerButton::Primary);
+
             // Remember where inside the row the user grabbed it, so the
             // floating copy keeps that point under the cursor.
-            if response.drag_started_by(egui::PointerButton::Primary)
+            if drag_started
                 && let Some(pointer) = response
                     .interact_pointer_pos()
                     .or_else(|| ui.ctx().pointer_latest_pos())
@@ -595,7 +597,7 @@ impl SettingsUi {
                     .data_mut(|data| data.insert_temp(drag_anchor_id(), anchor));
             }
 
-            if response.drag_started_by(egui::PointerButton::Primary) {
+            if drag_started {
                 response.dnd_set_drag_payload(DraggedProfile(profile_id));
             }
             let response = response.on_hover_and_drag_cursor(egui::CursorIcon::PointingHand);
@@ -603,19 +605,23 @@ impl SettingsUi {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
 
-            if request_focus
+            if drag_started
+                || request_focus
                 || response.secondary_clicked()
                 || response.double_clicked()
                 || response.clicked()
             {
                 response.request_focus();
             }
-            if response.secondary_clicked() {
+            if drag_started || response.secondary_clicked() {
+                // Grabbing a row also selects and focuses it, so the list
+                // never keeps keyboard focus on a different profile while
+                // dragging another one.
                 *action = Some(ProfileAction::Select(index));
             }
             if response.double_clicked() {
                 *action = Some(ProfileAction::Activate(index));
-            } else if response.clicked() {
+            } else if !drag_started && response.clicked() {
                 *action = Some(ProfileAction::Select(index));
             }
             // Delete removes the focused profile row just like the context
@@ -721,7 +727,6 @@ impl SettingsUi {
         }
         // Removal, move or duplicate can change which profile wins a process
         // match or the fallback selection.
-        self.process_binding_error = None;
         self.process_refresh_requested = true;
     }
 
@@ -736,19 +741,18 @@ impl SettingsUi {
         }
 
         let profile = self.profiles.remove(from);
+        let moved_id = profile.id;
         let hotkey = self.profile_hotkeys.remove(from);
         let insert_at = insert_at.min(self.profiles.len());
         self.profiles.insert(insert_at, profile);
         self.profile_hotkeys.insert(insert_at, hotkey);
-        for slot in [
-            &mut self.hotkey_capture,
-            &mut self.hotkey_reset_error,
-            &mut self.hotkey_enable_error,
-        ] {
-            if let Some(current) = *slot {
-                *slot = Some(remap_slot_after_move(current, from, insert_at));
-            }
+        if let Some(current) = self.hotkey_capture {
+            self.hotkey_capture = Some(remap_slot_after_move(current, from, insert_at));
         }
+        // The dragged profile keeps selection and the single keyboard focus
+        // after landing in its new slot.
+        self.selected_profile = Some(moved_id);
+        self.focus_profile_row = Some(moved_id);
 
         if let Some(selected) = self.selected_profile_index() {
             self.monitor_selection = self.profiles[selected].monitor;
@@ -851,15 +855,8 @@ impl SettingsUi {
             .hotkey_capture
             .and_then(|slot| remap_slot_after_remove(slot, index));
         if self.hotkey_capture.is_none() {
-            self.hotkey_capture_error = None;
             self.hotkey_capture_rect = None;
         }
-        self.hotkey_reset_error = self
-            .hotkey_reset_error
-            .and_then(|slot| remap_slot_after_remove(slot, index));
-        self.hotkey_enable_error = self
-            .hotkey_enable_error
-            .and_then(|slot| remap_slot_after_remove(slot, index));
 
         if self.active_profile == Some(removed) {
             self.active_profile = None;

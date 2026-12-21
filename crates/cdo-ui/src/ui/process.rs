@@ -203,7 +203,35 @@ impl SettingsUi {
     }
 
     /// Set or clear a profile's process binding, rejecting duplicates.
+    /// A duplicate chosen in the process picker can be retried there.
     pub fn set_profile_process_by_id(&mut self, profile_id: ProfileId, process: Option<String>) {
+        self.set_profile_process_with_retry(
+            profile_id,
+            process,
+            DialogAction::RetryProcessPicker(profile_id),
+        );
+    }
+
+    /// Set a process binding from the `Browse .exe...` dialog; a duplicate
+    /// offers reopening the executable chooser.
+    pub fn set_profile_process_by_id_from_exe(
+        &mut self,
+        profile_id: ProfileId,
+        process: Option<String>,
+    ) {
+        self.set_profile_process_with_retry(
+            profile_id,
+            process,
+            DialogAction::RetryExeBrowse(profile_id),
+        );
+    }
+
+    fn set_profile_process_with_retry(
+        &mut self,
+        profile_id: ProfileId,
+        process: Option<String>,
+        retry_action: DialogAction,
+    ) {
         let Some(index) = self
             .profiles
             .iter()
@@ -214,10 +242,15 @@ impl SettingsUi {
         if let Some(process) = process.as_deref()
             && let Some(owner) = self.process_owner_except(process, profile_id)
         {
-            self.process_binding_error = Some((profile_id, format!("Already bound to {owner}")));
+            self.push_yes_no_dialog(
+                format!(
+                    "Process \"{process}\" is already bound to {owner}.\n\nTry binding another process?\nYes — try again. No — keep the previous binding."
+                ),
+                retry_action,
+                DialogAction::None,
+            );
             return;
         }
-        self.process_binding_error = None;
         if self.profiles[index].process == process {
             return;
         }

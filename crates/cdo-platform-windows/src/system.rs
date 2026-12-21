@@ -7,29 +7,6 @@
 
 use std::path::{Path, PathBuf};
 
-#[cfg(windows)]
-pub fn show_error(message: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-
-    let title: Vec<u16> = "Custom Desktop Overlay\0".encode_utf16().collect();
-    let text: Vec<u16> = format!("{message}\0").encode_utf16().collect();
-    // SAFETY: both strings are NUL-terminated UTF-16 buffers that live for the
-    // whole call; no parent window is needed for a standalone error box.
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            text.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        );
-    }
-}
-
-#[cfg(not(windows))]
-pub fn show_error(message: &str) {
-    tracing::warn!("{message}");
-}
-
 /// True when either Windows/Super key is physically held.
 pub fn win_modifier_down() -> bool {
     #[cfg(windows)]

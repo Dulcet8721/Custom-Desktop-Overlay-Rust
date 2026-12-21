@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
@@ -13,6 +13,7 @@ use cdo_platform::{MonitorInfo, OverlayRequest, ProcessChoice};
 
 use crate::preview_cache::PreviewCache;
 
+mod dialogs;
 mod general;
 mod hotkeys_tab;
 mod process;
@@ -21,6 +22,7 @@ mod profiles;
 mod util;
 mod widgets;
 
+use self::dialogs::{DialogAction, MessageDialog};
 use self::util::*;
 use self::widgets::*;
 
@@ -218,7 +220,13 @@ pub struct SettingsUi {
     profile_hotkeys: Vec<Hotkey>,
     monitors: Vec<MonitorInfo>,
     previews: PreviewCache,
-    image_notice: Option<(ProfileId, String)>,
+    /// Modal message dialogs waiting in appearance order (front is visible).
+    dialogs: VecDeque<MessageDialog>,
+    /// Preview paths/errors already reported in a modal (avoid repeats on the
+    /// automatic 5-second retry).
+    notified_preview_errors: HashMap<PathBuf, String>,
+    /// OS hotkey registration errors already reported in a modal.
+    notified_hotkey_registration_errors: HashMap<i32, String>,
     profiles_scroll_override: Option<f32>,
     profiles_scroll_to_end: bool,
     focus_name_field: bool,
@@ -231,25 +239,16 @@ pub struct SettingsUi {
     config_saved: bool,
     /// Modal list of running processes waiting for the user's choice.
     process_picker: Option<ProfilePicker>,
-    /// Duplicate process-binding rejection, keyed by target profile id.
-    process_binding_error: Option<(ProfileId, String)>,
     previews_enabled: bool,
     animate_previews: bool,
     hotkey_registration_errors: HashMap<i32, String>,
     hotkey_capture: Option<HotkeySlot>,
-    hotkey_capture_error: Option<String>,
     /// Screen rect of the key field being captured; pointer clicks inside it
     /// are ignored instead of cancelling capture.
     hotkey_capture_rect: Option<Rect>,
     /// Key field rects of the last Hotkeys-tab frame, used to clear a field on
     /// right-click (works for disabled rows too).
     hotkey_field_rects: Vec<(HotkeySlot, Rect)>,
-    /// Global row whose Reset was refused because its default shortcut is
-    /// currently assigned to another row.
-    hotkey_reset_error: Option<HotkeySlot>,
-    /// Row whose checkbox enable was refused because another enabled row
-    /// already owns its shortcut.
-    hotkey_enable_error: Option<HotkeySlot>,
     /// Last known outer top-left of the settings window in logical points,
     /// persisted as `[window] x/y` so the next launch reopens in place.
     window_position: Option<(i32, i32)>,
@@ -422,7 +421,7 @@ impl SettingsUi {
             .map(|profile| profile.monitor)
             .unwrap_or(0);
 
-        let ui = Self {
+        let mut ui = Self {
             tab: Tab::Profiles,
             dark: config.general.theme != "light",
             profiles,
@@ -437,7 +436,9 @@ impl SettingsUi {
             profile_hotkeys,
             monitors,
             previews,
-            image_notice: None,
+            dialogs: VecDeque::new(),
+            notified_preview_errors: HashMap::new(),
+            notified_hotkey_registration_errors: HashMap::new(),
             profiles_scroll_override: None,
             profiles_scroll_to_end: false,
             focus_name_field: false,
@@ -447,16 +448,12 @@ impl SettingsUi {
             renderer: config.renderer.clone(),
             config_saved: false,
             process_picker: None,
-            process_binding_error: None,
             previews_enabled: config.general.previews,
             animate_previews: config.general.animate_previews,
             hotkey_registration_errors: HashMap::new(),
             hotkey_capture: None,
-            hotkey_capture_error: None,
             hotkey_capture_rect: None,
             hotkey_field_rects: Vec::new(),
-            hotkey_reset_error: None,
-            hotkey_enable_error: None,
             window_position: config.window.position(),
             process_refresh_requested: false,
             pending_image_dialog: None,
@@ -465,6 +462,7 @@ impl SettingsUi {
             pending_reveal_path: None,
         };
         ui.apply_theme(&cc.egui_ctx);
+        ui.queue_startup_config_dialogs();
         ui
     }
 
@@ -585,7 +583,7 @@ impl SettingsUi {
             // when a different (inactive) profile is edited.
             profile.reload_token = profile.reload_token.wrapping_add(1);
         }
-        self.image_notice = None;
+        self.notified_preview_errors.remove(&path);
         if self.previews_enabled {
             self.previews.reload(path);
             self.prune_previews();
@@ -594,7 +592,9 @@ impl SettingsUi {
         }
     }
 
-    /// Record a rejected image choice for `profile_id` without changing it.
+    /// Report a rejected image choice for `profile_id` without changing it.
+    /// The profile keeps its previous image; Yes reopens the chooser, No
+    /// leaves the previous image in place.
     pub fn show_image_error(&mut self, profile_id: ProfileId, path: &Path, error: &str) {
         if self.profile_index(profile_id).is_none() {
             return;
@@ -603,7 +603,13 @@ impl SettingsUi {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        self.image_notice = Some((profile_id, format!("{file_name}: {error}")));
+        self.push_yes_no_dialog(
+            format!(
+                "Failed to load image \"{file_name}\": {error}.\n\nTry choosing another image?\nYes — choose another file. No — keep the previous image."
+            ),
+            DialogAction::RetryImage(profile_id),
+            DialogAction::None,
+        );
     }
 
     /// Build the overlay request for the active profile and current monitors.
@@ -801,75 +807,12 @@ impl SettingsUi {
         });
     }
 
-    /// Current error for the selected profile or hotkeys, shown in the footer
-    /// on any tab so narrow cards never have to truncate it.
-    fn footer_error(&self) -> Option<String> {
-        let hotkey_error = self.hotkey_error_message();
-        if self.tab == Tab::Hotkeys && hotkey_error.is_some() {
-            return hotkey_error;
-        }
-        if let Some(profile) = self
-            .selected_profile_index()
-            .and_then(|index| self.profiles.get(index))
-        {
-            let profile_id = profile.id;
-            if let Some((id, message)) = &self.image_notice
-                && *id == profile_id
-            {
-                return Some(message.clone());
-            }
-            if self.previews_enabled
-                && let Some(path) = self.resolve_image_path(profile)
-                && let Some(error) = self.previews.error(&path)
-            {
-                return Some(error);
-            }
-            if let Some((id, message)) = &self.process_binding_error
-                && *id == profile_id
-            {
-                return Some(message.clone());
-            }
-            if let Some(owner) = profile
-                .process
-                .as_deref()
-                .and_then(|process| self.process_owner_except(process, profile_id))
-            {
-                return Some(format!("Already bound to {owner}"));
-            }
-        }
-        hotkey_error
-    }
-
     fn footer(&mut self, ui: &mut egui::Ui) {
         full_width_separator(ui);
         // Compact top gap between the separator and the footer controls.
         ui.add_space(1.0);
-        let footer_error = self.footer_error();
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.hide_overlay, "Hide overlay");
-            if let Some(error) = footer_error.as_deref() {
-                ui.add_space(2.0);
-                let width = ui.available_width();
-                if width > 0.0 {
-                    let color = ui.visuals().error_fg_color;
-                    let font = egui::FontId::proportional(11.0);
-                    let truncated = ui
-                        .painter()
-                        .layout_no_wrap(error.to_owned(), font, color)
-                        .size()
-                        .x
-                        > width;
-                    let response = ui.add_sized(
-                        [width, 18.0],
-                        egui::Label::new(egui::RichText::new(error).size(11.0).color(color))
-                            .truncate()
-                            .show_tooltip_when_elided(false),
-                    );
-                    if truncated {
-                        with_wrapped_tooltip(response, &[error]);
-                    }
-                }
-            }
         });
     }
 }
@@ -925,7 +868,11 @@ impl SettingsUi {
                     Tab::General => self.general_tab(ui),
                 }
             });
-        self.process_picker_modal(ui.ctx());
+        if self.dialogs.is_empty() {
+            self.process_picker_modal(ui.ctx());
+        } else {
+            self.message_dialog_modal(ui.ctx());
+        }
     }
 
     /// Trim names and replace empty/whitespace-only names with `Profile N`
@@ -941,8 +888,49 @@ impl SettingsUi {
         if self.previews_enabled {
             self.previews.poll();
             self.previews.schedule_retry_repaint();
+            self.notify_selected_preview_error();
         } else {
             self.previews.clear();
+            self.notified_preview_errors.clear();
+        }
+    }
+
+    fn notify_selected_preview_error(&mut self) {
+        let Some(profile) = self
+            .selected_profile_index()
+            .and_then(|index| self.profiles.get(index))
+        else {
+            return;
+        };
+        let Some(path) = self.resolve_image_path(profile) else {
+            return;
+        };
+        match self.previews.error(&path) {
+            Some(error) => {
+                if self
+                    .notified_preview_errors
+                    .get(&path)
+                    .is_some_and(|notified| notified == &error)
+                {
+                    return;
+                }
+                let file_name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.notified_preview_errors
+                    .insert(path.clone(), error.clone());
+                self.push_yes_no_dialog(
+                    format!(
+                        "Failed to load image \"{file_name}\": {error}.\n\nTry loading it again?\nYes — retry now. No — keep the current state."
+                    ),
+                    DialogAction::RetryPreview(path),
+                    DialogAction::None,
+                );
+            }
+            None => {
+                self.notified_preview_errors.remove(&path);
+            }
         }
     }
 
@@ -966,12 +954,30 @@ impl SettingsUi {
         self.hotkey_capture.is_some()
     }
 
-    /// Replace hotkey registration errors shown in the Hotkeys tab.
+    /// Replace OS hotkey registration errors and queue one modal for each
+    /// newly failed shortcut (unchanged failures are not repeated).
     pub fn set_hotkey_registration_errors(&mut self, errors: Vec<cdo_platform::RegistrationError>) {
-        self.hotkey_registration_errors = errors
-            .into_iter()
-            .map(|error| (error.id, error.message))
-            .collect();
+        let mut new_messages = Vec::new();
+        let mut registration_errors = HashMap::new();
+        let mut notified_errors = HashMap::new();
+        for error in errors {
+            let label = self.hotkey_label_for_action(error.id);
+            let message = format!("{label}: Unavailable: {}", error.message);
+            if self
+                .notified_hotkey_registration_errors
+                .get(&error.id)
+                .is_none_or(|previous| previous != &message)
+            {
+                new_messages.push(message.clone());
+            }
+            notified_errors.insert(error.id, message);
+            registration_errors.insert(error.id, error.message);
+        }
+        for message in new_messages {
+            self.show_info_dialog(message);
+        }
+        self.notified_hotkey_registration_errors = notified_errors;
+        self.hotkey_registration_errors = registration_errors;
     }
 
     /// Clear OS registration errors after new bindings were applied.

@@ -243,8 +243,8 @@ pub(super) fn take_capture_input(
     outcome
 }
 
-/// Validation/registration error text for a hotkey row (shown in the footer
-/// together with the action label).
+/// Validation/registration error text for a hotkey row (shown in a modal
+/// dialog together with the action label).
 pub(super) fn hotkey_row_error(
     row: &hotkeys::ResolvedHotkey,
     action_id: Option<i32>,
@@ -493,42 +493,27 @@ impl SettingsUi {
         self.hotkey_owner_of(slot, &canonical)
     }
 
-    /// Resolve every hotkey row (global rows first, then profile rows) against
-    /// the others: canonical shortcut, invalid flag and conflict owner.
-    /// Current hotkey assignment/validation/registration error, shown in the
-    /// footer on every page (with priority on the Hotkeys tab).
-    pub(super) fn hotkey_error_message(&self) -> Option<String> {
-        if let Some(slot) = self.hotkey_capture
-            && let Some(error) = self.hotkey_capture_error.as_deref()
+    /// Find the user-facing action label for a hotkey action id reported by
+    /// the OS hotkey service.
+    pub(super) fn hotkey_label_for_action(&self, action_id: i32) -> String {
+        if let Some(hotkey) = self
+            .global_hotkeys
+            .iter()
+            .find(|hotkey| global_hotkey_action_id(&hotkey.id) == Some(action_id))
         {
-            return Some(format!("{}: {error}", self.hotkey_slot_label(slot)));
+            return hotkey.label.clone();
         }
-        if let Some(slot) = self.hotkey_reset_error
-            && let HotkeySlot::Global(index) = slot
-            && let Some(hotkey) = self.global_hotkeys.get(index)
-            && let Some(canonical) = hotkeys::normalize(&hotkey.default_key)
-            && let Some(owner) = self.hotkey_owner_of(slot, &canonical)
+        if let Ok(offset) = usize::try_from(action_id.saturating_sub(PROFILE_HOTKEY_ACTION_BASE))
+            && action_id >= PROFILE_HOTKEY_ACTION_BASE
         {
-            return Some(format!(
-                "{}: Already used by {owner}",
-                self.hotkey_slot_label(slot)
-            ));
+            return self.hotkey_slot_label(HotkeySlot::Profile(offset));
         }
-        if let Some(slot) = self.hotkey_enable_error
-            && let Some(hotkey) = match slot {
-                HotkeySlot::Global(index) => self.global_hotkeys.get(index),
-                HotkeySlot::Profile(index) => self.profile_hotkeys.get(index),
-            }
-            && !hotkey.enabled
-            && let Some(canonical) = hotkeys::normalize(&hotkey.key)
-            && let Some(owner) = self.hotkey_owner_of(slot, &canonical)
-        {
-            return Some(format!(
-                "{}: Already used by {owner}",
-                self.hotkey_slot_label(slot)
-            ));
-        }
+        "Hotkey".to_owned()
+    }
 
+    /// Invalid/conflicting hotkey rows found in the loaded configuration.
+    /// Live assignment/registration errors are reported when they happen.
+    pub(super) fn hotkey_config_messages(&self) -> Vec<String> {
         let resolved = self.resolved_hotkeys();
         let global_count = self.global_hotkeys.len();
         let row_labels: Vec<String> = self
@@ -568,11 +553,7 @@ impl SettingsUi {
                 }
             }
         }
-        if messages.is_empty() {
-            None
-        } else {
-            Some(messages.join("; "))
-        }
+        messages
     }
 
     pub(super) fn resolved_hotkeys(&self) -> Vec<hotkeys::ResolvedHotkey> {
@@ -661,9 +642,6 @@ impl SettingsUi {
         if let Some(slot) = target {
             self.cancel_hotkey_capture();
             self.set_hotkey_key(slot, String::new());
-            if self.hotkey_reset_error == Some(slot) {
-                self.hotkey_reset_error = None;
-            }
         }
     }
 
@@ -689,28 +667,40 @@ impl SettingsUi {
             CaptureInput::None => {}
             CaptureInput::Cancel => self.cancel_hotkey_capture(),
             CaptureInput::Invalid(error) => {
-                self.hotkey_capture_error = Some(error.to_string());
+                let label = self.hotkey_slot_label(slot);
+                self.cancel_hotkey_capture();
+                self.push_yes_no_dialog(
+                    format!(
+                        "{label}: {error}.\n\nTry capturing another shortcut?\nYes — capture again. No — keep the previous shortcut."
+                    ),
+                    DialogAction::RetryHotkeyCapture(slot),
+                    DialogAction::None,
+                );
             }
             CaptureInput::Captured(shortcut) => {
                 if let Some(owner) = self.hotkey_owner_of(slot, &shortcut) {
-                    // Occupied: reject without assigning and stay in capture
-                    // mode so the user can immediately pick another shortcut.
-                    self.hotkey_capture_error = Some(format!("Already used by {owner}"));
+                    // Occupied: keep the previous shortcut; let the user
+                    // choose between retrying capture and cancelling.
+                    let label = self.hotkey_slot_label(slot);
+                    self.cancel_hotkey_capture();
+                    self.push_yes_no_dialog(
+                        format!(
+                            "{label}: {shortcut} is already used by {owner}.\n\nTry capturing another shortcut?\nYes — capture again. No — keep the previous shortcut."
+                        ),
+                        DialogAction::RetryHotkeyCapture(slot),
+                        DialogAction::None,
+                    );
                 } else {
                     self.set_hotkey_key(slot, shortcut);
-                    self.hotkey_reset_error = None;
-                    self.hotkey_capture = None;
-                    self.hotkey_capture_error = None;
-                    self.hotkey_capture_rect = None;
+                    self.cancel_hotkey_capture();
                 }
             }
         }
     }
 
-    /// Stop capturing and clear the capture error and field rect.
+    /// Stop capturing and clear the key field rect.
     pub fn cancel_hotkey_capture(&mut self) {
         self.hotkey_capture = None;
-        self.hotkey_capture_error = None;
         self.hotkey_capture_rect = None;
     }
 
@@ -722,43 +712,6 @@ impl SettingsUi {
             .collect();
         let capture = self.hotkey_capture;
 
-        // A refused Reset warning stays while the default shortcut is still
-        // owned by another row and disappears automatically once it is free.
-        let reset_error_slot = self.hotkey_reset_error;
-        let reset_error_valid = reset_error_slot.is_some_and(|slot| {
-            let HotkeySlot::Global(index) = slot else {
-                return false;
-            };
-            self.global_hotkeys
-                .get(index)
-                .and_then(|hotkey| hotkeys::normalize(&hotkey.default_key))
-                .and_then(|canonical| self.hotkey_owner_of(slot, &canonical))
-                .is_some()
-        });
-        if reset_error_slot.is_some() && !reset_error_valid {
-            self.hotkey_reset_error = None;
-        }
-
-        // A refused checkbox enable warning, kept while the row stays disabled
-        // and its shortcut is still registered by another enabled row.
-        let enable_error_slot = self.hotkey_enable_error;
-        let enable_error_valid = enable_error_slot.is_some_and(|slot| {
-            let Some(hotkey) = (match slot {
-                HotkeySlot::Global(index) => self.global_hotkeys.get(index),
-                HotkeySlot::Profile(index) => self.profile_hotkeys.get(index),
-            }) else {
-                return false;
-            };
-            if hotkey.enabled {
-                return false;
-            }
-            hotkeys::normalize(&hotkey.key)
-                .and_then(|canonical| self.hotkey_owner_of(slot, &canonical))
-                .is_some()
-        });
-        if enable_error_slot.is_some() && !enable_error_valid {
-            self.hotkey_enable_error = None;
-        }
         let mut enable_conflicts: Vec<Option<String>> =
             Vec::with_capacity(self.global_hotkeys.len() + self.profile_hotkeys.len());
         for (index, hotkey) in self.global_hotkeys.iter().enumerate() {
@@ -864,7 +817,34 @@ impl SettingsUi {
         let mut repaint = false;
 
         if let Some(slot) = enable_blocked {
-            self.hotkey_enable_error = Some(slot);
+            let label = self.hotkey_slot_label(slot);
+            let (key, owner) = match slot {
+                HotkeySlot::Global(index) => self
+                    .global_hotkeys
+                    .get(index)
+                    .map(|hotkey| {
+                        (
+                            hotkey.key.clone(),
+                            self.enable_conflict_for(slot, hotkey)
+                                .unwrap_or_else(|| "another action".to_owned()),
+                        )
+                    })
+                    .unwrap_or_default(),
+                HotkeySlot::Profile(index) => self
+                    .profile_hotkeys
+                    .get(index)
+                    .map(|hotkey| {
+                        (
+                            hotkey.key.clone(),
+                            self.enable_conflict_for(slot, hotkey)
+                                .unwrap_or_else(|| "another action".to_owned()),
+                        )
+                    })
+                    .unwrap_or_default(),
+            };
+            self.show_info_dialog(format!(
+                "Cannot enable {label}: {key} is already used by {owner}. The shortcut was kept disabled."
+            ));
             repaint = true;
         }
 
@@ -890,24 +870,25 @@ impl SettingsUi {
                 HotkeySlot::Profile(_) => String::new(),
             };
             if current_key == default_key {
-                self.hotkey_reset_error = None;
-            } else if hotkeys::normalize(&default_key)
+                // Already at the default.
+            } else if let Some(owner) = hotkeys::normalize(&default_key)
                 .as_deref()
                 .and_then(|canonical| self.hotkey_owner_of(slot, canonical))
-                .is_some()
             {
                 // Restoring the default must not steal an occupied shortcut.
                 if self.hotkey_capture == Some(slot) {
                     self.cancel_hotkey_capture();
                 }
-                self.hotkey_reset_error = Some(slot);
+                let label = self.hotkey_slot_label(slot);
+                self.show_info_dialog(format!(
+                    "Cannot reset {label} to {default_key}: already used by {owner}. The shortcut was kept unchanged."
+                ));
                 repaint = true;
             } else {
                 if self.hotkey_capture == Some(slot) {
                     self.cancel_hotkey_capture();
                 }
                 self.set_hotkey_key(slot, default_key);
-                self.hotkey_reset_error = None;
                 repaint = true;
             }
         }
@@ -915,9 +896,7 @@ impl SettingsUi {
         if let Some((slot, key_rect)) = capture_request {
             if self.hotkey_capture != Some(slot) {
                 self.hotkey_capture = Some(slot);
-                self.hotkey_capture_error = None;
                 self.hotkey_capture_rect = key_rect;
-                self.hotkey_reset_error = None;
                 repaint = true;
             }
         } else if self.hotkey_capture.is_some() {

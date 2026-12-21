@@ -176,12 +176,7 @@ impl SettingsUi {
             None
         };
         let animated_texture = animated.as_ref().map(|(texture, _)| texture.clone());
-        let image_notice = self
-            .image_notice
-            .as_ref()
-            .filter(|(profile_id, _)| *profile_id == profile.id)
-            .map(|(_, message)| message.clone());
-        let image_error = image_notice.as_deref().or(preview_error.as_deref());
+        let image_error = preview_error.as_deref();
         let info = preview.as_ref().map(PreviewEntry::info);
         let image_text = if profile.image.is_some() {
             image_display_name(profile.image.as_deref())
@@ -190,8 +185,8 @@ impl SettingsUi {
         };
         // Fixed three-line Image Info block: name, file details, and
         // animation info (or placeholders), so the card height never jumps
-        // while previews load or change. Errors are shown in the footer so
-        // the narrow card does not truncate them.
+        // while previews load or change. Errors are shown in a modal dialog
+        // so the narrow card does not truncate them.
         let meta_text = if let Some(info) = info {
             info.static_label()
         } else if preview_pending {
@@ -455,18 +450,23 @@ impl SettingsUi {
                                         }
 
                                         if response.clicked() || response.double_clicked() {
-                                            profile.monitor = monitor_index;
+                                            response.request_focus();
                                             selected_monitor = monitor_index;
-                                            if let Some((width, height)) = monitors
-                                                .get(monitor_index)
-                                                .map(|monitor| (monitor.width, monitor.height))
-                                            {
-                                                profile.offset_x =
-                                                    geometry::clamp_offset(profile.offset_x, width);
-                                                profile.offset_y = geometry::clamp_offset(
-                                                    profile.offset_y,
-                                                    height,
-                                                );
+                                            if response.double_clicked() {
+                                                profile.monitor = monitor_index;
+                                                if let Some((width, height)) = monitors
+                                                    .get(monitor_index)
+                                                    .map(|monitor| (monitor.width, monitor.height))
+                                                {
+                                                    profile.offset_x = geometry::clamp_offset(
+                                                        profile.offset_x,
+                                                        width,
+                                                    );
+                                                    profile.offset_y = geometry::clamp_offset(
+                                                        profile.offset_y,
+                                                        height,
+                                                    );
+                                                }
                                             }
                                         }
                                         if label_truncated {
@@ -529,7 +529,6 @@ impl SettingsUi {
         let profile_id = profile.id;
         self.profiles[index] = profile;
         if process_changed {
-            self.process_binding_error = None;
             self.process_refresh_requested = true;
         }
         if choose_process_clicked {
