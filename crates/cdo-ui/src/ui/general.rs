@@ -42,10 +42,16 @@ impl SettingsUi {
                             self.previews.clear();
                         }
                         ui.add_enabled_ui(self.previews_enabled, |ui| {
-                            ui.checkbox(
-                                &mut self.animate_previews,
-                                "Animate GIF/WebP previews in Profile Settings",
-                            );
+                            if ui
+                                .checkbox(
+                                    &mut self.animate_previews,
+                                    "Animate GIF/WebP previews in Profile Settings",
+                                )
+                                .changed()
+                                && !self.animate_previews
+                            {
+                                self.previews.clear_animation_state();
+                            }
                         });
                     });
 

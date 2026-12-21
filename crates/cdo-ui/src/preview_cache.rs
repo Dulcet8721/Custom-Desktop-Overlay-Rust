@@ -203,6 +203,14 @@ impl PreviewCache {
             .retain(|cached, _| path.is_some_and(|keep| cached == keep));
     }
 
+    /// Release animated preview state when animation previews are disabled.
+    pub fn clear_animation_state(&mut self) {
+        self.animations.clear();
+        self.animation_focus = None;
+        self.animation_checked.clear();
+        self.animation_errors.clear();
+    }
+
     /// Request a preview with downscaled GIF frames for Profile Settings.
     /// Unlike [`Self::request`] this also works when the static preview is
     /// already cached, and is remembered for static GIFs / oversized GIFs so
@@ -337,7 +345,9 @@ impl PreviewCache {
                     self.errors.remove(&result.path);
                     let had_animation = payload.animation.is_some();
                     let had_animation_error = payload.animation_error.is_some();
-                    if result.want_animation {
+                    if result.want_animation
+                        && self.animation_focus.as_deref() == Some(result.path.as_path())
+                    {
                         match payload.animation_error {
                             Some(error) => {
                                 self.animation_errors

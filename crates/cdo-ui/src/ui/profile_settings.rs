@@ -137,9 +137,9 @@ impl SettingsUi {
                     self.previews.request_animated(path.clone());
                 }
             } else {
-                // Animation disabled: release any frames and only decode the
-                // static preview.
-                self.previews.keep_animation(None);
+                // Animation disabled: release animation state and only decode
+                // the static preview.
+                self.previews.clear_animation_state();
                 if let Some(path) = &image_path {
                     self.previews.request(path.clone());
                 }
@@ -202,8 +202,12 @@ impl SettingsUi {
             "No file details".to_owned()
         };
         let data_text = if let Some(info) = info {
-            info.animation_label()
-                .unwrap_or_else(|| "Not animated".to_owned())
+            if !self.animate_previews && matches!(info.format, "GIF" | "WebP") {
+                "Animation preview off".to_owned()
+            } else {
+                info.animation_label()
+                    .unwrap_or_else(|| "Not animated".to_owned())
+            }
         } else if preview_pending {
             "Loading…".to_owned()
         } else if profile.image.is_some() && !previews_enabled {
