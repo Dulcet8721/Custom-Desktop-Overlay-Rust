@@ -24,9 +24,12 @@ pub fn scaled_size(width: u32, height: u32, scale: f32) -> (i32, i32) {
     } else {
         1.0
     };
+    if width == 0 || height == 0 || scale <= 0.0 {
+        return (0, 0);
+    }
     (
-        (width as f32 * scale).round().max(0.0) as i32,
-        (height as f32 * scale).round().max(0.0) as i32,
+        ((width as f32 * scale).round() as i32).max(1),
+        ((height as f32 * scale).round() as i32).max(1),
     )
 }
 

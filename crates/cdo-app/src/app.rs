@@ -791,13 +791,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.ui.show(ui);
         if !self.settings_visible {
-            // logic() may have hidden the window earlier in this same pass;
-            // drop any capture started by the still-rendered UI frame so the
-            // global hotkeys are never left suspended while hidden.
+            // On Windows eframe may still call ui() for a hidden window; skip
+            // all settings layout/decoding work and keep hotkeys unsuspended.
             self.ui.cancel_hotkey_capture();
+            return;
         }
+        self.ui.show(ui);
         let ctx = ui.ctx().clone();
         self.handle_ui_requests(&ctx);
         self.sync_hotkeys();

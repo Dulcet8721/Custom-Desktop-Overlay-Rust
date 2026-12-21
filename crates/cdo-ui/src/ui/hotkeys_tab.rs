@@ -420,32 +420,33 @@ impl SettingsUi {
         }
     }
 
-    /// Find the enabled row (other than `exclude`) that already has
-    /// `canonical` assigned. Disabled rows are inactive and do not occupy
-    /// their shortcut; enabling one that collides is refused separately.
+    /// Find the highest-priority enabled row that owns `canonical`. The first
+    /// matching row in UI order wins; if it is `exclude` itself, the shortcut
+    /// is free for that row (later conflicting duplicates do not block it).
     pub(super) fn hotkey_owner_of(&self, exclude: HotkeySlot, canonical: &str) -> Option<String> {
-        let matches = |slot: HotkeySlot, hotkey: &Hotkey| -> Option<String> {
-            if slot == exclude || !hotkey.enabled {
-                return None;
-            }
-            let key = hotkeys::normalize(&hotkey.key)?;
-            if key != canonical {
-                return None;
-            }
-            Some(self.hotkey_slot_label(slot))
-        };
-
-        for (index, hotkey) in self.global_hotkeys.iter().enumerate() {
-            if let Some(owner) = matches(HotkeySlot::Global(index), hotkey) {
-                return Some(owner);
-            }
+        let owner = self
+            .global_hotkeys
+            .iter()
+            .enumerate()
+            .map(|(index, hotkey)| (HotkeySlot::Global(index), hotkey))
+            .chain(
+                self.profile_hotkeys
+                    .iter()
+                    .enumerate()
+                    .map(|(index, hotkey)| (HotkeySlot::Profile(index), hotkey)),
+            )
+            .find_map(|(slot, hotkey)| {
+                if hotkey.enabled && hotkeys::normalize(&hotkey.key).as_deref() == Some(canonical) {
+                    Some(slot)
+                } else {
+                    None
+                }
+            });
+        match owner {
+            Some(slot) if slot == exclude => None,
+            Some(slot) => Some(self.hotkey_slot_label(slot)),
+            None => None,
         }
-        for (index, hotkey) in self.profile_hotkeys.iter().enumerate() {
-            if let Some(owner) = matches(HotkeySlot::Profile(index), hotkey) {
-                return Some(owner);
-            }
-        }
-        None
     }
 
     /// Owner of a disabled row's shortcut if that row cannot be enabled right
