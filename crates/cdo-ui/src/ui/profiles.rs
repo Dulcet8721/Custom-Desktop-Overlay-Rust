@@ -582,7 +582,7 @@ impl SettingsUi {
 
             // Remember where inside the row the user grabbed it, so the
             // floating copy keeps that point under the cursor.
-            if response.drag_started()
+            if response.drag_started_by(egui::PointerButton::Primary)
                 && let Some(pointer) = response
                     .interact_pointer_pos()
                     .or_else(|| ui.ctx().pointer_latest_pos())
@@ -595,7 +595,9 @@ impl SettingsUi {
                     .data_mut(|data| data.insert_temp(drag_anchor_id(), anchor));
             }
 
-            response.dnd_set_drag_payload(DraggedProfile(profile_id));
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                response.dnd_set_drag_payload(DraggedProfile(profile_id));
+            }
             let response = response.on_hover_and_drag_cursor(egui::CursorIcon::PointingHand);
             if response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

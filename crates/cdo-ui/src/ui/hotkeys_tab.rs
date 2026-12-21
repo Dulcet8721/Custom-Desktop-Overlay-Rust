@@ -883,6 +883,11 @@ impl SettingsUi {
         } else if self.hotkey_capture.is_some() {
             if capture_rect.is_some() {
                 self.hotkey_capture_rect = capture_rect;
+            } else {
+                // The capture field scrolled out of the visible viewport:
+                // cancel rather than keep intercepting keys for a hidden row.
+                self.cancel_hotkey_capture();
+                repaint = true;
             }
         } else {
             self.hotkey_capture_rect = None;

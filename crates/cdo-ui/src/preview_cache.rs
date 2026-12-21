@@ -5,6 +5,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,7 @@ impl PreviewEntry {
 struct DecodeJob {
     path: PathBuf,
     generation: u64,
+    epoch: u64,
     want_animation: bool,
 }
 
@@ -123,6 +126,9 @@ pub struct PreviewCache {
     animation_errors: HashMap<PathBuf, (String, Instant)>,
     pending: HashMap<PathBuf, u64>,
     next_generation: u64,
+    /// Bumped by clear() so queued jobs are skipped instead of decoded after
+    /// previews were disabled.
+    epoch: Arc<AtomicU64>,
     access_clock: Cell<u64>,
     access: RefCell<HashMap<PathBuf, u64>>,
 }
@@ -133,11 +139,19 @@ impl PreviewCache {
         let (result_tx, rx) = mpsc::channel();
         let (jobs_tx, jobs_rx) = mpsc::channel::<DecodeJob>();
         let worker_ctx = ctx.clone();
+        let epoch = Arc::new(AtomicU64::new(0));
+        let worker_epoch = Arc::clone(&epoch);
         let worker = std::thread::Builder::new()
             .name("cdo-image-decoder".to_owned())
             .spawn(move || {
                 while let Ok(job) = jobs_rx.recv() {
+                    if job.epoch != worker_epoch.load(Ordering::Acquire) {
+                        continue;
+                    }
                     let result = decode_preview_payload(&job.path, job.want_animation);
+                    if job.epoch != worker_epoch.load(Ordering::Acquire) {
+                        continue;
+                    }
                     let _ = result_tx.send(DecodeResult {
                         path: job.path,
                         generation: job.generation,
@@ -168,6 +182,7 @@ impl PreviewCache {
             animation_errors: HashMap::new(),
             pending: HashMap::new(),
             next_generation: 0,
+            epoch,
             access_clock: Cell::new(0),
             access: RefCell::new(HashMap::new()),
         }
@@ -258,6 +273,7 @@ impl PreviewCache {
             .send(DecodeJob {
                 path: path.clone(),
                 generation,
+                epoch: self.epoch.load(Ordering::Acquire),
                 want_animation,
             })
             .is_err()
@@ -288,6 +304,11 @@ impl PreviewCache {
     /// pending markers). In-flight results are ignored. Used when previews
     /// are switched off in General.
     pub fn clear(&mut self) {
+        if !self.pending.is_empty() {
+            self.epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        // Drop any results that arrived for cleared/disabled previews.
+        while self.rx.try_recv().is_ok() {}
         if self.textures.is_empty()
             && self.animations.is_empty()
             && self.animation_checked.is_empty()

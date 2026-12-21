@@ -50,6 +50,7 @@ pub struct App {
     exe_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
     process_dialog: Option<ProcessDialog>,
     process_picker_watcher: Option<Box<dyn WindowWatcher>>,
+    process_picker_watcher_failed: bool,
     process_reload_pending: bool,
     tray_service: Option<Box<dyn TrayService>>,
     process_watcher: Option<Box<dyn ProcessWatcher>>,
@@ -218,6 +219,7 @@ impl App {
             exe_dialog: None,
             process_dialog: None,
             process_picker_watcher: None,
+            process_picker_watcher_failed: false,
             process_reload_pending: false,
             tray_service,
             process_watcher,
@@ -394,11 +396,18 @@ impl App {
     }
 
     fn ensure_process_picker_watcher(&mut self, ctx: &egui::Context) {
-        if self.ui.process_picker_open() && self.process_picker_watcher.is_none() {
+        if self.ui.process_picker_open()
+            && self.process_picker_watcher.is_none()
+            && !self.process_picker_watcher_failed
+        {
             let wake_ctx = ctx.clone();
             self.process_picker_watcher = self
                 .platform
                 .start_window_watcher(Box::new(move || wake_ctx.request_repaint()));
+            if self.process_picker_watcher.is_none() {
+                tracing::warn!("process picker: window watcher unavailable");
+                self.process_picker_watcher_failed = true;
+            }
         }
     }
 
@@ -460,6 +469,7 @@ impl App {
     fn close_process_picker(&mut self, _ctx: &egui::Context) {
         self.ui.close_process_picker();
         self.process_picker_watcher = None;
+        self.process_picker_watcher_failed = false;
         self.process_dialog = None;
         self.process_reload_pending = false;
     }
@@ -468,6 +478,7 @@ impl App {
         if !self.settings_visible {
             self.ui.close_process_picker();
             self.process_picker_watcher = None;
+            self.process_picker_watcher_failed = false;
             self.process_dialog = None;
             self.process_reload_pending = false;
             return;
@@ -476,6 +487,7 @@ impl App {
             self.ensure_process_picker_watcher(ctx);
         } else {
             self.process_picker_watcher = None;
+            self.process_picker_watcher_failed = false;
             self.process_reload_pending = false;
             // Discard an in-flight background refresh of a modal that has since
             // been closed (an explicit open request is kept until it opens).
