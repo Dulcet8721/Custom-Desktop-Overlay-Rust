@@ -203,8 +203,14 @@ fn build_app(
     config_path: PathBuf,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
-    config.renderer = choice.to_config();
-    if let Err(error) = config::save(&config_path, &config) {
+    let next_renderer = choice.to_config();
+    let renderer_changed = config.renderer.api != next_renderer.api
+        || config.renderer.backend != next_renderer.backend;
+    config.renderer = next_renderer;
+    // Only rewrite the config immediately when the working renderer actually
+    // changed (for example after a fallback launch); otherwise leave the
+    // hand-edited file untouched until the normal sanitized save on exit.
+    if renderer_changed && let Err(error) = config::save(&config_path, &config) {
         tracing::error!(
             renderer = choice.as_str(),
             path = %config_path.display(),
