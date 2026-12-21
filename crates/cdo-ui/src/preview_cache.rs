@@ -430,6 +430,10 @@ impl PreviewCache {
                 Err(error) => {
                     let error = error.to_string();
                     tracing::warn!(path = %result.path.display(), %error, "image: preview failed");
+                    self.textures.remove(&result.path);
+                    self.animations.remove(&result.path);
+                    self.animation_checked.remove(&result.path);
+                    self.access.borrow_mut().remove(&result.path);
                     self.errors.insert(result.path, (error, Instant::now()));
                     self.ctx.request_repaint_after(ERROR_RETRY_INTERVAL);
                 }
