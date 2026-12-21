@@ -280,7 +280,7 @@ impl SettingsUi {
                                 let content_top = ui.cursor().top();
                                 let viewport = ui.clip_rect();
                                 let pointer = ui.ctx().pointer_latest_pos();
-                                let releasing = ui.input(|input| input.pointer.any_released());
+                                let releasing = ui.input(|input| input.pointer.primary_released());
                                 let dragged =
                                     egui::DragAndDrop::payload::<DraggedProfile>(ui.ctx())
                                         .and_then(|payload| {

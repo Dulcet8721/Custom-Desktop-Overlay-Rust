@@ -286,6 +286,9 @@ struct GpuOverlay {
     drawn: Option<(u64, u32, u32, u32)>,
     animation_timer: bool,
     last_view: Option<RenderView>,
+    /// D3D11 feature level 10_0 limits 2D textures and swap chains to 8192 px;
+    /// feature level 11_0 allows 16384 px.
+    max_texture_side: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +322,11 @@ impl GpuOverlay {
         }
         let device = device.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         let context = context.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let max_texture_side = if feature_level == D3D_FEATURE_LEVEL_11_0 {
+            16_384
+        } else {
+            8_192
+        };
 
         let (vs_bytes, ps_bytes) = compile_shaders()?;
         let mut vs: Option<ID3D11VertexShader> = None;
@@ -428,6 +436,7 @@ impl GpuOverlay {
             drawn: None,
             animation_timer: false,
             last_view: None,
+            max_texture_side,
         })
     }
 
@@ -467,21 +476,26 @@ impl GpuOverlay {
                     return true;
                 }
             };
+            let max_side = self.max_texture_side;
             let (width, height, upload, animation) = match loaded {
                 OverlaySource::Static(rgba) => {
+                    let rgba = fit_texture_side(rgba, max_side);
                     let upload = self.upload_texture(&rgba);
                     (rgba.width(), rgba.height(), upload, None)
                 }
                 OverlaySource::Animated(gif) => {
-                    let width = gif.width;
-                    let height = gif.height;
-                    let upload = self.upload_texture(&gif.frames[0].rgba);
                     let mut frames = Vec::with_capacity(gif.frames.len());
                     let mut delays_ms = Vec::with_capacity(gif.frames.len());
                     for frame in gif.frames {
-                        frames.push(frame.rgba);
+                        frames.push(fit_texture_side(frame.rgba, max_side));
                         delays_ms.push(frame.delay_ms);
                     }
+                    let width = frames.first().map_or(gif.width, |frame| frame.width());
+                    let height = frames.first().map_or(gif.height, |frame| frame.height());
+                    let upload = frames
+                        .first()
+                        .map(|frame| self.upload_texture(frame))
+                        .unwrap_or_else(|| Err(windows::core::Error::from(E_FAIL)));
                     (
                         width,
                         height,
@@ -529,13 +543,15 @@ impl GpuOverlay {
             self.clear_resources();
             return false;
         }
-        // DXGI swap chains are capped at 16384 px per side; shrink the quad
-        // proportionally to fit instead of cropping a larger scaled image.
+        // Textures/swap chains are capped by the D3D feature level (16384 px
+        // on FL11, 8192 px on FL10); shrink the quad proportionally instead of
+        // cropping a larger scaled image.
+        let max_side = self.max_texture_side as f32;
         let longest = scaled_w.max(scaled_h);
-        if longest > 16_384 {
-            let factor = 16_384.0 / longest as f32;
-            scaled_w = (scaled_w as f32 * factor).round().clamp(1.0, 16_384.0) as i32;
-            scaled_h = (scaled_h as f32 * factor).round().clamp(1.0, 16_384.0) as i32;
+        if longest as f32 > max_side {
+            let factor = max_side / longest as f32;
+            scaled_w = (scaled_w as f32 * factor).round().clamp(1.0, max_side) as i32;
+            scaled_h = (scaled_h as f32 * factor).round().clamp(1.0, max_side) as i32;
         }
 
         // Size the window and its swap chain to the currently scaled image
@@ -1247,6 +1263,18 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
     }
+}
+
+/// Downscale an uploaded frame that exceeds the device's maximum texture side.
+fn fit_texture_side(rgba: image::RgbaImage, max_side: u32) -> image::RgbaImage {
+    let longest = rgba.width().max(rgba.height());
+    if longest <= max_side {
+        return rgba;
+    }
+    let factor = max_side as f32 / longest as f32;
+    let width = ((rgba.width() as f32 * factor).round() as u32).clamp(1, max_side);
+    let height = ((rgba.height() as f32 * factor).round() as u32).clamp(1, max_side);
+    image::imageops::resize(&rgba, width, height, image::imageops::FilterType::Triangle)
 }
 
 /// Watches the nearest existing ancestor of a failed image path for file

@@ -161,15 +161,16 @@ impl SettingsUi {
         choices: Vec<ProcessChoice>,
         ctx: &egui::Context,
     ) {
-        let textures = icon_textures_for(ctx, &choices);
         match self.process_picker.as_mut() {
             Some(picker) if picker.profile_id == profile_id => {
                 if picker.choices != choices {
+                    let textures = icon_textures_for(ctx, &choices);
                     picker.choices = choices;
                     picker.icon_textures = textures;
                 }
             }
             _ => {
+                let textures = icon_textures_for(ctx, &choices);
                 self.process_picker = Some(ProfilePicker {
                     profile_id,
                     choices,

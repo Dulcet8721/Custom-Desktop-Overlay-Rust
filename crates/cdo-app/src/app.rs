@@ -403,6 +403,11 @@ impl App {
     }
 
     fn poll_process_dialog(&mut self, ctx: &egui::Context) {
+        if !self.settings_visible {
+            self.process_dialog = None;
+            self.process_reload_pending = false;
+            return;
+        }
         let Some(dialog) = self.process_dialog.as_ref() else {
             return;
         };
@@ -435,6 +440,9 @@ impl App {
     }
 
     fn poll_process_picker_window_events(&mut self, ctx: &egui::Context) {
+        if !self.settings_visible {
+            return;
+        }
         let changed = self
             .process_picker_watcher
             .as_ref()
@@ -457,6 +465,13 @@ impl App {
     }
 
     fn sync_process_picker_state(&mut self, ctx: &egui::Context) {
+        if !self.settings_visible {
+            self.ui.close_process_picker();
+            self.process_picker_watcher = None;
+            self.process_dialog = None;
+            self.process_reload_pending = false;
+            return;
+        }
         if self.ui.process_picker_open() {
             self.ensure_process_picker_watcher(ctx);
         } else {
