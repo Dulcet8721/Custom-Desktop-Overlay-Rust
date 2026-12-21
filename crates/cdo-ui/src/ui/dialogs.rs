@@ -35,7 +35,9 @@ impl SettingsUi {
         if self.hotkey_capture.is_some() {
             self.cancel_hotkey_capture();
         }
-        self.dialogs.push_back(dialog);
+        // Stack order: the newest dialog is at the front and becomes visible
+        // immediately, while earlier dialogs stay queued underneath.
+        self.dialogs.push_front(dialog);
     }
 
     /// Queue an informational dialog with a single OK button.

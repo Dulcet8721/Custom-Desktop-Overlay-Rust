@@ -220,7 +220,8 @@ pub struct SettingsUi {
     profile_hotkeys: Vec<Hotkey>,
     monitors: Vec<MonitorInfo>,
     previews: PreviewCache,
-    /// Modal message dialogs waiting in appearance order (front is visible).
+    /// Modal message dialogs waiting in stack order (newest at the front and
+    /// visible; closing it reveals the previous one).
     dialogs: VecDeque<MessageDialog>,
     /// Preview paths/errors already reported in a modal (avoid repeats on the
     /// automatic 5-second retry).
@@ -973,7 +974,9 @@ impl SettingsUi {
             notified_errors.insert(error.id, message);
             registration_errors.insert(error.id, error.message);
         }
-        for message in new_messages {
+        // Preserve the report's own order inside the batch while placing the
+        // whole batch on top of dialogs that were already waiting.
+        for message in new_messages.into_iter().rev() {
             self.show_info_dialog(message);
         }
         self.notified_hotkey_registration_errors = notified_errors;
