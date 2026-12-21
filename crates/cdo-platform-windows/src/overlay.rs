@@ -454,6 +454,9 @@ impl GpuOverlay {
             .is_none_or(|image| image.path != path || image.reload_token != request.reload_token);
         let mut uploaded_new_image = false;
         if needs_upload {
+            // Release the pipeline's reference to the old texture before
+            // dropping it (and while the new image is being decoded).
+            self.unbind_image_srv();
             self.image = None;
             self.stop_animation_timer();
             let loaded = match cdo_core::media::load_overlay_source(path) {
@@ -661,16 +664,18 @@ impl GpuOverlay {
     /// Hide the overlay and release the decoded frames, texture and swap-chain
     /// resources while nothing is shown. The next visible request reloads and
     /// recreates them.
+    fn unbind_image_srv(&self) {
+        // SAFETY: `context` belongs to this overlay thread; clearing the PS
+        // shader-resource slot releases the pipeline's reference to any image
+        // texture before it is dropped.
+        unsafe {
+            self.context.PSSetShaderResources(0, Some(&[None]));
+        }
+    }
+
     fn clear_resources(&mut self) {
         self.hide();
-        if self.image.is_some() {
-            // SAFETY: `context` belongs to this overlay thread; clearing the
-            // PS shader-resource slot releases the pipeline's reference to the
-            // image texture before `self.image` is dropped.
-            unsafe {
-                self.context.PSSetShaderResources(0, Some(&[None]));
-            }
-        }
+        self.unbind_image_srv();
         self.image = None;
         self.drawn = None;
         self.last_view = None;
