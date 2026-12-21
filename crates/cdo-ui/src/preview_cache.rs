@@ -333,6 +333,8 @@ impl PreviewCache {
                         egui::TextureOptions::LINEAR,
                     );
                     self.errors.remove(&result.path);
+                    let had_animation = payload.animation.is_some();
+                    let had_animation_error = payload.animation_error.is_some();
                     if result.want_animation {
                         match payload.animation_error {
                             Some(error) => {
@@ -347,7 +349,6 @@ impl PreviewCache {
                     self.touch(&result.path);
                     self.textures
                         .insert(result.path.clone(), PreviewEntry { texture, info });
-                    let had_animation = payload.animation.is_some();
                     if let Some(animation) = payload.animation
                         && self.animation_focus.as_deref() == Some(result.path.as_path())
                     {
@@ -379,12 +380,16 @@ impl PreviewCache {
                             },
                         );
                     }
-                    if result.want_animation && !had_animation {
+                    if had_animation {
+                        // Successful animation (even if its frames were
+                        // discarded because focus moved) must allow a fresh
+                        // animation request next time Profile Settings opens.
+                        self.animation_checked.remove(&result.path);
+                    } else if result.want_animation && !had_animation_error {
                         // Static image / static GIF / over the preview limits:
                         // remember the path so animation is not requested again
-                        // every frame. keep_animation() owns releasing frames of
-                        // a previously open GIF (so a stale result cannot clear
-                        // the animation of the currently focused profile).
+                        // every frame. Errors are timestamped separately and
+                        // retried after ERROR_RETRY_INTERVAL.
                         self.animation_checked.insert(result.path.clone());
                     }
                     self.evict_oldest(&result.path);

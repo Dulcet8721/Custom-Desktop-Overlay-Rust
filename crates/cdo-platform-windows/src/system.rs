@@ -139,8 +139,14 @@ fn set_dwm_cloak(window: raw_window_handle::RawWindowHandle, cloaked: bool) {
 pub fn reveal_in_file_manager(path: &Path) {
     #[cfg(windows)]
     {
-        let argument = format!("/select,{}", path.display());
-        if let Err(error) = std::process::Command::new("explorer").arg(argument).spawn() {
+        use std::os::windows::process::CommandExt;
+        // raw_arg keeps explorer's `/select,"path with spaces"` syntax:
+        // `.arg` would quote the whole argument and break the /select switch.
+        let argument = format!("/select,\"{}\"", path.display());
+        if let Err(error) = std::process::Command::new("explorer")
+            .raw_arg(argument)
+            .spawn()
+        {
             tracing::warn!("failed to open {}: {error}", path.display());
         }
     }

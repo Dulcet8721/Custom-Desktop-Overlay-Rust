@@ -483,6 +483,11 @@ impl SettingsUi {
         })
     }
 
+    /// Commit a pending profile-name edit when the window is hidden.
+    pub fn finish_name_editing(&mut self) {
+        self.normalize_profile_names();
+    }
+
     /// Freeze animated previews when the settings window is hidden.
     pub fn pause_previews(&mut self) {
         self.previews.pause_animations();
@@ -684,9 +689,10 @@ impl SettingsUi {
                 profiles: self
                     .profiles
                     .iter()
-                    .map(|profile| ProfileConfig {
+                    .enumerate()
+                    .map(|(index, profile)| ProfileConfig {
                         id: profile.id,
-                        name: profile.name.clone(),
+                        name: sanitize_profile_name(&profile.name, index),
                         image: profile.image.clone(),
                         process: profile.process.clone(),
                         monitor: self.monitors.get(profile.monitor).map(|monitor| {
@@ -902,6 +908,9 @@ impl SettingsUi {
             })
             .show(ui, |ui| {
                 self.tabs(ui);
+                if self.tab != Tab::ProfileSettings {
+                    self.normalize_profile_names();
+                }
                 ui.add_space(2.0);
                 full_width_separator(ui);
                 ui.add_space(1.0);
@@ -917,6 +926,14 @@ impl SettingsUi {
                 }
             });
         self.process_picker_modal(ui.ctx());
+    }
+
+    /// Trim names and replace empty/whitespace-only names with `Profile N`
+    /// when the Profile Settings name field is not actively being edited.
+    fn normalize_profile_names(&mut self) {
+        for (index, profile) in self.profiles.iter_mut().enumerate() {
+            profile.name = sanitize_profile_name(&profile.name, index);
+        }
     }
 
     /// Poll background preview decodes; called once per frame by the app loop.

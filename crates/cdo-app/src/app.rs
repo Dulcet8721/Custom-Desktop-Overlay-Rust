@@ -638,6 +638,7 @@ impl App {
         self.close_process_picker(ctx);
         self.ui.cancel_hotkey_capture();
         self.ui.pause_previews();
+        self.ui.finish_name_editing();
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {

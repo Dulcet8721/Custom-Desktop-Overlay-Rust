@@ -663,6 +663,14 @@ impl GpuOverlay {
     /// recreates them.
     fn clear_resources(&mut self) {
         self.hide();
+        if self.image.is_some() {
+            // SAFETY: `context` belongs to this overlay thread; clearing the
+            // PS shader-resource slot releases the pipeline's reference to the
+            // image texture before `self.image` is dropped.
+            unsafe {
+                self.context.PSSetShaderResources(0, Some(&[None]));
+            }
+        }
         self.image = None;
         self.drawn = None;
         self.last_view = None;

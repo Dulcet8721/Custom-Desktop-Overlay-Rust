@@ -207,6 +207,7 @@ impl SettingsUi {
         let mut browse_exe_clicked = false;
         let original_process = profile.process.clone();
         let focus_name_field = std::mem::take(&mut self.focus_name_field);
+        let mut name_field_focused = false;
         let bounds = ui.available_rect_before_wrap();
         let ctx = ui.ctx().clone();
 
@@ -225,6 +226,7 @@ impl SettingsUi {
                                 .char_limit(MAX_PROFILE_NAME_CHARS)
                                 .desired_width(width),
                         );
+                        name_field_focused = response.has_focus();
                         if focus_name_field {
                             response.request_focus();
                         }
@@ -506,6 +508,9 @@ impl SettingsUi {
                 });
             });
 
+        if !name_field_focused {
+            profile.name = sanitize_profile_name(&profile.name, index);
+        }
         self.monitor_selection = selected_monitor;
         let process_changed = original_process != profile.process;
         let profile_id = profile.id;
