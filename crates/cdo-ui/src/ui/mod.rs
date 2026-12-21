@@ -940,6 +940,7 @@ impl SettingsUi {
     pub fn poll_previews(&mut self) {
         if self.previews_enabled {
             self.previews.poll();
+            self.previews.schedule_retry_repaint();
         } else {
             self.previews.clear();
         }

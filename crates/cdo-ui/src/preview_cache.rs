@@ -195,12 +195,15 @@ impl PreviewCache {
         if self.pending.contains_key(&path) {
             return;
         }
-        if self
-            .errors
-            .get(&path)
-            .is_some_and(|(_, at)| at.elapsed() < ERROR_RETRY_INTERVAL)
-        {
-            return;
+        if let Some((_, at)) = self.errors.get(&path) {
+            let elapsed = at.elapsed();
+            if elapsed < ERROR_RETRY_INTERVAL {
+                // Re-arm on every pass: request_repaint_after during a pass
+                // that is already painting immediately can be discarded.
+                self.ctx
+                    .request_repaint_after(ERROR_RETRY_INTERVAL - elapsed);
+                return;
+            }
         }
         if self.textures.contains_key(&path) && !self.errors.contains_key(&path) {
             return;
@@ -234,15 +237,23 @@ impl PreviewCache {
         if self.animations.contains_key(&path) || self.pending.contains_key(&path) {
             return;
         }
-        if self
-            .errors
-            .get(&path)
-            .is_some_and(|(_, at)| at.elapsed() < ERROR_RETRY_INTERVAL)
-            || self
-                .animation_errors
-                .get(&path)
-                .is_some_and(|(_, at)| at.elapsed() < ERROR_RETRY_INTERVAL)
+        let mut retry_remaining: Option<Duration> = None;
+        for at in [
+            self.errors.get(&path).map(|(_, at)| at),
+            self.animation_errors.get(&path).map(|(_, at)| at),
+        ]
+        .into_iter()
+        .flatten()
         {
+            let elapsed = at.elapsed();
+            if elapsed < ERROR_RETRY_INTERVAL {
+                let remaining = ERROR_RETRY_INTERVAL - elapsed;
+                retry_remaining =
+                    Some(retry_remaining.map_or(remaining, |current| current.min(remaining)));
+            }
+        }
+        if let Some(remaining) = retry_remaining {
+            self.ctx.request_repaint_after(remaining);
             return;
         }
         if self.textures.contains_key(&path)
@@ -473,6 +484,27 @@ impl PreviewCache {
                     .get(path)
                     .map(|(error, _)| error.clone())
             })
+    }
+
+    /// Re-arm the delayed repaint for failed previews on every pass, since
+    /// `request_repaint_after` is ignored while the current pass is immediate.
+    pub fn schedule_retry_repaint(&self) {
+        let mut remaining: Option<Duration> = None;
+        for at in self
+            .errors
+            .values()
+            .chain(self.animation_errors.values())
+            .map(|(_, at)| at)
+        {
+            let elapsed = at.elapsed();
+            if elapsed < ERROR_RETRY_INTERVAL {
+                let delay = ERROR_RETRY_INTERVAL - elapsed;
+                remaining = Some(remaining.map_or(delay, |current| current.min(delay)));
+            }
+        }
+        if let Some(delay) = remaining {
+            self.ctx.request_repaint_after(delay);
+        }
     }
 
     /// Freeze animated preview playback while the settings window is hidden.
