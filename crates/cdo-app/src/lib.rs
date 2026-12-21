@@ -201,16 +201,20 @@ fn build_app(
     platform: PlatformHandle,
     mut config: AppConfig,
     config_path: PathBuf,
+    recovered: bool,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> Result<Box<dyn eframe::App>, Box<dyn std::error::Error + Send + Sync>> {
     let next_renderer = choice.to_config();
     let renderer_changed = config.renderer.api != next_renderer.api
         || config.renderer.backend != next_renderer.backend;
     config.renderer = next_renderer;
-    // Only rewrite the config immediately when the working renderer actually
-    // changed (for example after a fallback launch); otherwise leave the
-    // hand-edited file untouched until the normal sanitized save on exit.
-    if renderer_changed && let Err(error) = config::save(&config_path, &config) {
+    // Rewrite the config immediately when the working renderer changed (for
+    // example after a fallback launch) or when the primary file was missing /
+    // recovered from backup; otherwise leave a hand-edited file untouched
+    // until the normal sanitized save on exit.
+    if (renderer_changed || recovered)
+        && let Err(error) = config::save(&config_path, &config)
+    {
         tracing::error!(
             renderer = choice.as_str(),
             path = %config_path.display(),
@@ -235,6 +239,7 @@ fn run_glow(
     choice: RendererChoice,
     config: AppConfig,
     config_path: PathBuf,
+    recovered: bool,
     platform: PlatformHandle,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
@@ -257,6 +262,7 @@ fn run_glow(
                 platform,
                 config,
                 config_path,
+                recovered,
                 instance_listener,
             )
         }),
@@ -267,6 +273,7 @@ fn run_wgpu(
     choice: RendererChoice,
     config: AppConfig,
     config_path: PathBuf,
+    recovered: bool,
     platform: PlatformHandle,
     instance_listener: Option<Box<dyn InstanceListener>>,
 ) -> eframe::Result {
@@ -303,6 +310,7 @@ fn run_wgpu(
                 platform,
                 config,
                 config_path,
+                recovered,
                 instance_listener,
             )
         }),
@@ -350,6 +358,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
         }
     }
 
+    let recovered = loaded.warning.is_some();
     let config = loaded.config;
     let plan = env::var("CDO_RENDERER_PLAN")
         .ok()
@@ -367,6 +376,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
             current,
             config.clone(),
             config_path.clone(),
+            recovered,
             platform.clone(),
             instance_listener.take(),
         ),
@@ -374,6 +384,7 @@ pub fn run(platform: PlatformHandle) -> eframe::Result {
             current,
             config.clone(),
             config_path.clone(),
+            recovered,
             platform.clone(),
             instance_listener.take(),
         ),
