@@ -59,6 +59,10 @@ pub struct App {
     hotkey_bindings_applied: Vec<HotkeyBinding>,
     quit_requested: bool,
     settings_visible: bool,
+    previews_paused: bool,
+    /// Physical window position to apply through egui on platforms without
+    /// native SetWindowPos support.
+    pending_window_position: Option<(i32, i32)>,
     last_monitor_refresh: Instant,
     frame_cap: FrameCap,
     window_handle: Option<NativeWindowHandle>,
@@ -105,10 +109,13 @@ impl App {
             .window_handle()
             .ok()
             .map(|handle| NativeWindowHandle::new(handle.as_raw()));
-        if let Some(handle) = window_handle
-            && let Some((x, y)) = config.window.position()
-        {
-            platform.set_window_position(handle, x, y);
+        let mut pending_window_position = None;
+        if let Some((x, y)) = config.window.position() {
+            let handled =
+                window_handle.is_some_and(|handle| platform.set_window_position(handle, x, y));
+            if !handled {
+                pending_window_position = Some((x, y));
+            }
         }
 
         let monitors = platform.list_monitors();
@@ -234,6 +241,8 @@ impl App {
             hotkey_bindings_applied: Vec::new(),
             quit_requested: false,
             settings_visible: !start_hidden,
+            previews_paused: start_hidden,
+            pending_window_position,
             last_monitor_refresh: Instant::now(),
             frame_cap,
             window_handle,
@@ -671,11 +680,13 @@ impl App {
         self.close_process_picker(ctx);
         self.ui.cancel_hotkey_capture();
         self.ui.pause_previews();
+        self.previews_paused = true;
         self.ui.finish_name_editing();
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {
         self.ui.resume_previews();
+        self.previews_paused = false;
         // Release the platform hide applied before the first frame, then show
         // and focus the window (also covers the "visible but in the
         // background" case, like the old implementation).
@@ -735,6 +746,36 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some((x, y)) = self.pending_window_position.take() {
+            let ppp = ctx.input(|input| input.pixels_per_point);
+            if ppp > 0.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                    x as f32 / ppp,
+                    y as f32 / ppp,
+                )));
+            } else {
+                self.pending_window_position = Some((x, y));
+            }
+        }
+        // Pause preview animation whenever the settings window is hidden,
+        // minimized, covered or unfocused. logic() also runs when eframe skips
+        // the UI pass, so this catches Show Desktop/minimize without a jump.
+        let should_pause_previews = !self.settings_visible
+            || ctx.input(|input| {
+                let viewport = input.viewport();
+                viewport.minimized == Some(true)
+                    || viewport.occluded == Some(true)
+                    || viewport.focused == Some(false)
+            });
+        if should_pause_previews {
+            if !self.previews_paused {
+                self.ui.pause_previews();
+                self.previews_paused = true;
+            }
+        } else if self.previews_paused {
+            self.ui.resume_previews();
+            self.previews_paused = false;
+        }
         // Track the outer top-left in physical pixels so restoring works
         // across monitors with different DPI scales and egui zoom.
         if let Some((x, y)) = ctx.input(|input| {

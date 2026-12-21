@@ -77,7 +77,11 @@ pub trait Platform: Send + Sync + 'static {
     }
 
     /// Move an existing native window to physical screen coordinates.
-    fn set_window_position(&self, _window: NativeWindowHandle, _x: i32, _y: i32) {}
+    /// Returns true when handled natively; false lets the UI apply a portable
+    /// egui `OuterPosition` command on its first frame.
+    fn set_window_position(&self, _window: NativeWindowHandle, _x: i32, _y: i32) -> bool {
+        false
+    }
 
     /// Enumerate currently detected monitors.
     fn list_monitors(&self) -> Vec<MonitorInfo>;

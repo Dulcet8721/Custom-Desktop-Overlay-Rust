@@ -88,8 +88,13 @@ impl Platform for WindowsPlatform {
         system::numpad_keys_down()
     }
 
-    fn set_window_position(&self, window: cdo_platform::NativeWindowHandle, x: i32, y: i32) {
-        system::set_window_position(window.raw(), x, y);
+    fn set_window_position(
+        &self,
+        window: cdo_platform::NativeWindowHandle,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        system::set_window_position(window.raw(), x, y)
     }
 
     fn list_monitors(&self) -> Vec<MonitorInfo> {

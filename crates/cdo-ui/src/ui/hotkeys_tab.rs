@@ -163,7 +163,7 @@ fn numpad_bit_for_key(key: egui::Key) -> Option<u16> {
         egui::Key::Plus => Some(1 << 10),
         egui::Key::Minus => Some(1 << 11),
         egui::Key::Slash => Some(1 << 13),
-        egui::Key::Period => Some(1 << 14),
+        egui::Key::Period | egui::Key::Comma | egui::Key::Delete => Some(1 << 14),
         _ => None,
     }
 }
@@ -218,7 +218,8 @@ pub(super) fn take_capture_input(
                 outcome = CaptureInput::Invalid(CaptureShortcutError::WinNotSupported);
                 return false;
             }
-            if numpad_bit_for_key(*key).is_some_and(|bit| numpad_down & bit != 0) {
+            let numpad_bit = numpad_bit_for_key(mapped).or_else(|| numpad_bit_for_key(*key));
+            if numpad_bit.is_some_and(|bit| numpad_down & bit != 0) {
                 outcome = CaptureInput::Invalid(CaptureShortcutError::NumpadNotSupported);
                 return false;
             }
@@ -233,6 +234,11 @@ pub(super) fn take_capture_input(
     });
     if pointer_outside {
         return CaptureInput::Cancel;
+    }
+    if matches!(outcome, CaptureInput::None) && numpad_down & (1 << 12) != 0 {
+        // NumpadMultiply has no egui::Event::Key mapping, so detect it from the
+        // physical key mask instead.
+        return CaptureInput::Invalid(CaptureShortcutError::NumpadNotSupported);
     }
     outcome
 }

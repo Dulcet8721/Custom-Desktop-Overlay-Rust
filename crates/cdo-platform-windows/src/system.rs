@@ -92,9 +92,9 @@ pub fn numpad_keys_down() -> u16 {
 }
 
 /// Move a native window to physical screen coordinates.
-pub fn set_window_position(window: raw_window_handle::RawWindowHandle, x: i32, y: i32) {
+pub fn set_window_position(window: raw_window_handle::RawWindowHandle, x: i32, y: i32) -> bool {
     let raw_window_handle::RawWindowHandle::Win32(handle) = window else {
-        return;
+        return false;
     };
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -102,7 +102,7 @@ pub fn set_window_position(window: raw_window_handle::RawWindowHandle, x: i32, y
     };
     let hwnd = HWND(handle.hwnd.get() as *mut std::ffi::c_void);
     // SAFETY: hwnd came from winit's live window and SetWindowPos only moves it.
-    let _ = unsafe {
+    unsafe {
         SetWindowPos(
             hwnd,
             None,
@@ -112,7 +112,8 @@ pub fn set_window_position(window: raw_window_handle::RawWindowHandle, x: i32, y
             0,
             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
         )
-    };
+    }
+    .is_ok()
 }
 
 /// Readable GL_RENDERER name for logs. Kept in the platform module so the
