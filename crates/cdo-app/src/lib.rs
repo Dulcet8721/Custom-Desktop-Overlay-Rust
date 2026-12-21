@@ -194,6 +194,7 @@ fn backend_name(backend: eframe::wgpu::Backend) -> &'static str {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_app(
     cc: &eframe::CreationContext<'_>,
     renderer: String,
