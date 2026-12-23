@@ -153,10 +153,14 @@ impl App {
 
         // Resolve the current foreground process once before the first overlay
         // request, so a process-bound profile with `hide_overlay` fallback does
-        // not flash on screen at startup. This is a single initial read, not
+        // not flash on screen at startup. An unknown foreground (common when
+        // launched from the Startup folder before the shell sets a foreground
+        // window) is passed as None and treated as a non-match so fallback
+        // still hides/switches the overlay. This is a single initial read, not
         // polling: later changes come from the event-driven watcher.
-        if enable_overlay && let Some(exe) = platform.foreground_process() {
-            ui.apply_foreground_process(&exe);
+        if enable_overlay {
+            let initial_exe = platform.foreground_process();
+            ui.apply_startup_foreground_process(initial_exe.as_deref());
         }
 
         let overlay = if enable_overlay {

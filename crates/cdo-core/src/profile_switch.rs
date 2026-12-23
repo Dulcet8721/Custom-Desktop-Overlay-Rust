@@ -92,7 +92,9 @@ pub fn normalize_process_name(value: &str) -> Option<String> {
 /// profile matches, fallback applies only while the active profile itself is
 /// process-bound: profiles without a process binding stay under manual
 /// control. `ShowProfile` only activates a fallback profile that still
-/// exists. An unknown foreground process (`None`) keeps the current state.
+/// exists. An unknown foreground process (`None` or an empty name) is treated
+/// as no match, so fallback applies too; this is important at startup-folder
+/// launches before the shell has established a foreground window.
 pub fn resolve_switch(
     auto_switch: bool,
     focused_exe: Option<&str>,
@@ -104,16 +106,15 @@ pub fn resolve_switch(
     if !auto_switch {
         return SwitchAction::None;
     }
-    let Some(focused) = focused_exe.and_then(normalize_process_name) else {
-        return SwitchAction::None;
-    };
-    if let Some(profile) = profiles.iter().find(|profile| {
-        profile
-            .process
-            .as_deref()
-            .and_then(normalize_process_name)
-            .is_some_and(|bound| bound == focused)
-    }) {
+    if let Some(focused) = focused_exe.and_then(normalize_process_name)
+        && let Some(profile) = profiles.iter().find(|profile| {
+            profile
+                .process
+                .as_deref()
+                .and_then(normalize_process_name)
+                .is_some_and(|bound| bound == focused)
+        })
+    {
         return SwitchAction::Activate {
             profile_id: profile.id,
         };

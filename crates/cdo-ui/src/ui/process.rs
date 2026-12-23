@@ -260,6 +260,19 @@ impl SettingsUi {
 
     /// Apply a foreground executable change using the profile-switching rules.
     pub fn apply_foreground_process(&mut self, exe: &str) {
+        self.apply_foreground_process_opt(Some(exe));
+    }
+
+    /// Resolve the foreground process once before the first overlay frame.
+    /// `None` (no foreground window yet, for example when Windows launches the
+    /// app from the Startup folder before the shell is ready) is treated as a
+    /// non-matching process so fallback hides/switches process-bound profiles
+    /// instead of briefly showing them until the first focus change.
+    pub fn apply_startup_foreground_process(&mut self, exe: Option<&str>) {
+        self.apply_foreground_process_opt(exe);
+    }
+
+    fn apply_foreground_process_opt(&mut self, exe: Option<&str>) {
         let profiles: Vec<SwitchProfile> = self
             .profiles
             .iter()
@@ -270,7 +283,7 @@ impl SettingsUi {
             .collect();
         let action = profile_switch::resolve_switch(
             self.auto_switch_profiles,
-            Some(exe),
+            exe,
             self.active_profile,
             &profiles,
             self.fallback_mode,
