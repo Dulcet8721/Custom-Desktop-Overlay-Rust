@@ -6,8 +6,9 @@
 //! hidden in the tray. The termination callback runs synchronously while the
 //! OS waits for the shutdown response, so settings are persisted before the
 //! process can be ended. The subclass also distinguishes a user close
-//! (`WM_SYSCOMMAND SC_CLOSE`) from an external `WM_CLOSE` (Task Manager
-//! "End task", `taskkill` without `/F`).
+//! (`WM_SYSCOMMAND SC_CLOSE` while our window is foreground) from an external
+//! close (Task Manager "End task", `taskkill` without `/F`, or an OS-issued
+//! `WM_CLOSE`).
 
 pub use cdo_platform::ShutdownEvent;
 
@@ -92,12 +93,14 @@ mod win {
     use cdo_platform::{ShutdownEvent, Wake};
     use raw_window_handle::RawWindowHandle;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::System::Threading::{GetCurrentThreadId, SetProcessShutdownParameters};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, GetCurrentThreadId, SetProcessShutdownParameters,
+    };
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
         ENDSESSION_CLOSEAPP, ENDSESSION_CRITICAL, ENDSESSION_LOGOFF, EnumWindows,
-        GetWindowThreadProcessId, SC_CLOSE, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
-        WM_SYSCOMMAND,
+        GetForegroundWindow, GetWindowThreadProcessId, SC_CLOSE, WM_CLOSE, WM_ENDSESSION,
+        WM_QUERYENDSESSION, WM_SYSCOMMAND,
     };
     use windows::core::BOOL;
 
@@ -341,6 +344,26 @@ mod win {
         }
     }
 
+    /// True when the foreground window belongs to this process, which is the
+    /// case for a user clicking the title-bar close button, pressing Alt+F4
+    /// or using the system menu. Task Manager sends `WM_SYSCOMMAND SC_CLOSE`
+    /// while its own window is foreground; a background window must not be
+    /// mistaken for the user close UI.
+    fn foreground_is_our_process() -> bool {
+        // SAFETY: plain query of the current foreground window.
+        let foreground = unsafe { GetForegroundWindow() };
+        if foreground.0.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        // SAFETY: valid window handle and out-pointer.
+        unsafe {
+            GetWindowThreadProcessId(foreground, Some(&mut pid));
+        }
+        // SAFETY: GetCurrentProcessId has no preconditions.
+        pid != 0 && pid == unsafe { GetCurrentProcessId() }
+    }
+
     unsafe extern "system" fn subclass_proc(
         hwnd: HWND,
         message: u32,
@@ -388,7 +411,17 @@ mod win {
                 }
                 WM_SYSCOMMAND => {
                     if wparam.0 & 0xFFF0 == SC_CLOSE as usize {
-                        shared.sysmenu_close.store(true, Ordering::Release);
+                        if foreground_is_our_process() {
+                            shared.sysmenu_close.store(true, Ordering::Release);
+                        } else {
+                            // Task Manager's "End task" sends SC_CLOSE to the
+                            // selected window while Task Manager is
+                            // foreground. Treat it as an external close and
+                            // swallow it so no WM_CLOSE is generated and the
+                            // app saves + exits instead of hiding to tray.
+                            shared.report_external_close();
+                            return LRESULT(0);
+                        }
                     }
                     // SAFETY: forwards the system command to the next window
                     // procedure on this live window.
