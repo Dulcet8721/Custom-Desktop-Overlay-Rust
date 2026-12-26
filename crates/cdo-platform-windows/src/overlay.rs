@@ -63,6 +63,7 @@ use cdo_core::media::OverlaySource;
 use cdo_platform::OverlayRequest;
 
 const WM_APP_REQUEST: u32 = WM_APP + 1;
+const WM_APP_SHUTDOWN: u32 = WM_APP + 2;
 const TIMER_GIF_ID: usize = 2;
 
 const VERTEX_SHADER: &str = r#"
@@ -165,8 +166,8 @@ pub(super) struct Backend {
 
 // SAFETY: `hwnd` is only passed to `PostMessageW`, which is safe to call from
 // any thread for a window owned by another thread; it is never dereferenced
-// here. `Drop` posts WM_CLOSE and joins the owner thread before the handle is
-// forgotten.
+// here. `Drop` posts the thread's shutdown message and joins the owner thread
+// before the handle is forgotten.
 unsafe impl Send for Backend {}
 
 impl Backend {
@@ -206,7 +207,7 @@ impl Backend {
         }
         if !self.mailbox.wake_pending.swap(true, Ordering::AcqRel) {
             // SAFETY: `PostMessageW` is thread-safe and the window handle stays
-            // valid until `Drop` posts WM_CLOSE and joins the owner thread.
+            // valid until `Drop` posts WM_APP_SHUTDOWN and joins the owner thread.
             unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_APP_REQUEST, WPARAM(0), LPARAM(0));
             }
@@ -216,10 +217,10 @@ impl Backend {
 
 impl Drop for Backend {
     fn drop(&mut self) {
-        // SAFETY: same as in `update`; WM_CLOSE makes the overlay thread destroy
-        // its window, release GPU resources and exit.
+        // SAFETY: same as in `update`; WM_APP_SHUTDOWN makes the overlay thread
+        // destroy its window, release GPU resources and exit.
         unsafe {
-            let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(self.hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
         }
         if let Some(thread) = self.thread.take() {
             // Give the overlay thread a short grace period to exit if idle, but
@@ -1249,6 +1250,10 @@ unsafe extern "system" fn window_proc(
             WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_CLOSE => {
+                crate::shutdown_service::report_external_close();
+                return LRESULT(0);
+            }
+            WM_APP_SHUTDOWN => {
                 // SAFETY: `hwnd` is the overlay window owned by this thread.
                 unsafe {
                     let _ = DestroyWindow(hwnd);

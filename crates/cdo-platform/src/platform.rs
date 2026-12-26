@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use crate::{
     HotkeyService, InstanceStart, MonitorInfo, MonitorWatcher, OverlayService, ProcessChoice,
-    ProcessWatcher, TrayService, WindowWatcher,
+    ProcessWatcher, ShutdownService, TrayService, WindowWatcher,
 };
 
 /// Callback that wakes the UI thread after a service queues an event.
@@ -97,6 +97,22 @@ pub trait Platform: Send + Sync + 'static {
 
     /// Start the event-driven foreground-process watcher.
     fn start_process_watcher(&self, wake: Wake) -> Option<Box<dyn ProcessWatcher>>;
+
+    /// Install the OS shutdown/session-end handler on the main window.
+    ///
+    /// `on_termination` is called synchronously while the OS waits for the
+    /// shutdown response, so it must persist the latest application state
+    /// immediately. The request to close the window from another process
+    /// (not the user's title-bar close button or Alt+F4) is reported through
+    /// [`ShutdownService::take_external_close`].
+    fn install_shutdown_service(
+        &self,
+        _window: NativeWindowHandle,
+        _wake: Wake,
+        _on_termination: Box<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<dyn ShutdownService>> {
+        None
+    }
 
     /// Start the temporary top-level window watcher for the process picker.
     fn start_window_watcher(&self, wake: Wake) -> Option<Box<dyn WindowWatcher>>;

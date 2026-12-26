@@ -102,13 +102,15 @@ mod win {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         MONITORINFOF_PRIMARY, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SPI_SETWORKAREA,
-        TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE,
-        WNDCLASSW, WS_POPUP,
+        TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+        WM_SETTINGCHANGE, WNDCLASSW, WS_POPUP,
     };
 
     use cdo_core::ids::MonitorId;
 
     use super::{MonitorInfo, fallback_name};
+
+    const WM_APP_SHUTDOWN: u32 = WM_APP + 1;
 
     const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 0x0000_0001;
 
@@ -128,10 +130,10 @@ mod win {
 
     impl Drop for Shutdown {
         fn drop(&mut self) {
-            // SAFETY: `hwnd` belongs to the watcher thread; WM_CLOSE asks the
-            // message loop to destroy it and quit.
+            // SAFETY: `hwnd` belongs to the watcher thread; WM_APP_SHUTDOWN asks
+            // the message loop to destroy it and quit.
             unsafe {
-                PostMessageW(self.hwnd, WM_CLOSE, 0, 0);
+                PostMessageW(self.hwnd, WM_APP_SHUTDOWN, 0, 0);
             }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -249,6 +251,10 @@ mod win {
                 WM_DISPLAYCHANGE | WM_DPICHANGED => notify(),
                 WM_SETTINGCHANGE if wparam == SPI_SETWORKAREA as usize => notify(),
                 WM_CLOSE => {
+                    crate::shutdown_service::report_external_close();
+                    return 0;
+                }
+                WM_APP_SHUTDOWN => {
                     // SAFETY: `hwnd` is the watcher window.
                     unsafe {
                         DestroyWindow(hwnd);

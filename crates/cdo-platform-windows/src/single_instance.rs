@@ -116,6 +116,7 @@ mod win {
     pub(super) const MUTEX_NAME: &str = "Local\\CustomDesktopOverlayRustSingleInstance";
     pub(super) const LISTENER_CLASS: &str = "CDO_InstanceListener";
     const WM_APP_SHOW_SETTINGS: u32 = WM_APP + 1;
+    const WM_APP_SHUTDOWN: u32 = WM_APP + 2;
 
     struct Shared {
         wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -203,7 +204,7 @@ mod win {
             unsafe {
                 let _ = PostMessageW(
                     Some(HWND(self.hwnd as *mut core::ffi::c_void)),
-                    WM_CLOSE,
+                    WM_APP_SHUTDOWN,
                     WPARAM(0),
                     LPARAM(0),
                 );
@@ -378,6 +379,10 @@ mod win {
                     return LRESULT(0);
                 }
                 WM_CLOSE => {
+                    crate::shutdown_service::report_external_close();
+                    return LRESULT(0);
+                }
+                WM_APP_SHUTDOWN => {
                     // SAFETY: `hwnd` belongs to this thread.
                     unsafe {
                         let _ = DestroyWindow(hwnd);

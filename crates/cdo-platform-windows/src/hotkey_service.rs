@@ -153,7 +153,7 @@ mod win {
             }
             if !self.shared.bindings_queued.swap(true, Ordering::AcqRel) {
                 // SAFETY: PostMessageW is thread-safe and `hwnd` stays valid
-                // until Drop posts WM_CLOSE and joins the owner thread.
+                // until Drop posts WM_APP_SHUTDOWN and joins the owner thread.
                 unsafe {
                     let _ = PostMessageW(Some(self.hwnd), WM_APP_BINDINGS, WPARAM(0), LPARAM(0));
                 }
@@ -170,7 +170,7 @@ mod win {
             // SAFETY: asks the owner thread to destroy its hidden window and
             // quit; all registrations are removed on that thread.
             unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(self.hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
             }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -622,13 +622,7 @@ mod win {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             match message {
                 WM_CLOSE => {
-                    // Ask the message loop to clean up registrations, COM and
-                    // the hook before the window is destroyed.
-                    // SAFETY: `hwnd` belongs to this thread and stays alive
-                    // until the cleanup at the end of the loop.
-                    unsafe {
-                        let _ = PostMessageW(Some(hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
-                    }
+                    crate::shutdown_service::report_external_close();
                     return LRESULT(0);
                 }
                 WM_DESTROY => {

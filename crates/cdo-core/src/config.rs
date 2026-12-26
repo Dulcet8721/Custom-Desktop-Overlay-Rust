@@ -1,7 +1,8 @@
 //! Human-editable application configuration.
 //!
 //! The file lives next to the executable and is written atomically on exit
-//! (plus once at startup to persist the renderer that actually works).
+//! (manual quit, external close request or Windows session end, plus once at
+//! startup to persist the renderer that actually works).
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -22,7 +23,7 @@ pub enum ConfigError {
     Io(#[from] io::Error),
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 /// Top-level configuration persisted in `settings.toml`.
 pub struct AppConfig {
@@ -38,7 +39,7 @@ pub struct AppConfig {
     pub general: GeneralConfig,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 /// Renderer selection persisted under `[renderer]`.
 pub struct RendererConfig {
@@ -50,7 +51,7 @@ pub struct RendererConfig {
 
 /// Saved settings-window position (outer top-left in physical screen pixels).
 /// Both values are omitted until the window has actually been placed.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
     /// Horizontal position in physical screen pixels, once placed.
@@ -66,7 +67,7 @@ impl WindowConfig {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 /// Profiles section: the active profile id and the ordered profile list.
 pub struct ProfilesConfig {
@@ -77,7 +78,7 @@ pub struct ProfilesConfig {
     pub profiles: Vec<ProfileConfig>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 /// One overlay profile stored under `[[profiles.profile]]`.
 pub struct ProfileConfig {
@@ -119,7 +120,7 @@ pub fn normalize_scale(value: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 /// Hotkey section: global actions and per-profile shortcuts.
 pub struct HotkeysConfig {
@@ -131,7 +132,7 @@ pub struct HotkeysConfig {
     pub profiles: Vec<ProfileHotkeyConfig>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 /// One persisted global shortcut.
 pub struct GlobalHotkeyConfig {
@@ -143,7 +144,7 @@ pub struct GlobalHotkeyConfig {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 /// One persisted per-profile shortcut.
 pub struct ProfileHotkeyConfig {
@@ -155,7 +156,7 @@ pub struct ProfileHotkeyConfig {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(default)]
 /// General application options under `[general]`.
 pub struct GeneralConfig {

@@ -196,7 +196,7 @@ mod win {
     struct Shared {
         hide_overlay: AtomicBool,
         dark_theme: AtomicBool,
-        /// Set by `ServiceHandle::drop` and by `WM_CLOSE`/`WM_APP_SHUTDOWN`.
+        /// Set by `ServiceHandle::drop` (which posts `WM_APP_SHUTDOWN`).
         /// The message loop and `show_menu` check it instead of relying on a
         /// single message: a nested `TrackPopupMenu` loop consumes messages
         /// without the outer loop seeing them.
@@ -269,7 +269,7 @@ mod win {
         pub(super) fn set_dark_theme(&self, dark: bool) {
             if self.shared.dark_theme.swap(dark, Ordering::Relaxed) != dark {
                 // SAFETY: PostMessageW is thread-safe and `hwnd` stays valid
-                // until Drop posts WM_CLOSE and joins the owner thread.
+                // until Drop posts WM_APP_SHUTDOWN and joins the owner thread.
                 unsafe {
                     let _ = PostMessageW(Some(self.hwnd), WM_APP_THEME, WPARAM(0), LPARAM(0));
                 }
@@ -654,7 +654,14 @@ mod win {
                     apply_theme(dark);
                     return LRESULT(0);
                 }
-                WM_CLOSE | WM_APP_SHUTDOWN => {
+                WM_CLOSE => {
+                    // External close request (taskkill/Task Manager): let the
+                    // main window save and exit instead of tearing down the
+                    // tray icon independently.
+                    crate::shutdown_service::report_external_close();
+                    return LRESULT(0);
+                }
+                WM_APP_SHUTDOWN => {
                     // Stop the loop through the shared flag and dismiss an
                     // active popup menu if this message is dispatched inside
                     // TrackPopupMenu's nested loop. The outer loop removes the

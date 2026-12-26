@@ -237,7 +237,6 @@ pub struct SettingsUi {
     next_profile_id: ProfileId,
     config_path: Option<PathBuf>,
     renderer: config::RendererConfig,
-    config_saved: bool,
     /// Modal list of running processes waiting for the user's choice.
     process_picker: Option<ProfilePicker>,
     previews_enabled: bool,
@@ -447,7 +446,6 @@ impl SettingsUi {
             next_profile_id,
             config_path,
             renderer: config.renderer.clone(),
-            config_saved: false,
             process_picker: None,
             previews_enabled: config.general.previews,
             animate_previews: config.general.animate_previews,
@@ -676,7 +674,11 @@ impl SettingsUi {
         ctx.all_styles_mut(shared_style);
     }
 
-    fn config_snapshot(&self) -> AppConfig {
+    /// Build the current configuration snapshot for persistence.
+    ///
+    /// The application layer publishes this snapshot after each UI/logic
+    /// pass so shutdown handlers and normal exit save the latest state.
+    pub fn config_snapshot(&self) -> AppConfig {
         let active_profile = self.active_profile;
         let fallback_profile = if self.fallback_mode == FallbackMode::ShowProfile {
             self.fallback_profile
@@ -747,24 +749,6 @@ impl SettingsUi {
         }
     }
 
-    /// Persist the configuration once; later calls are no-ops.
-    pub fn save_config(&mut self) {
-        if self.config_saved {
-            return;
-        }
-        let Some(path) = self.config_path.clone() else {
-            return;
-        };
-
-        let config = self.config_snapshot();
-        match config::save(&path, &config) {
-            Ok(()) => self.config_saved = true,
-            Err(error) => {
-                tracing::error!(path = %path.display(), %error, "failed to save configuration")
-            }
-        }
-    }
-
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let has_selection = self.selected_profile_index().is_some();
         if !has_selection {
@@ -815,12 +799,6 @@ impl SettingsUi {
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.hide_overlay, "Hide overlay");
         });
-    }
-}
-
-impl Drop for SettingsUi {
-    fn drop(&mut self) {
-        self.save_config();
     }
 }
 

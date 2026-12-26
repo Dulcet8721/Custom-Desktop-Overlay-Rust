@@ -6,11 +6,11 @@
 //! reveal) through explicit request accessors.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cdo_core::config::AppConfig;
+use cdo_core::config::{self, AppConfig};
 use cdo_core::frame_cap::FrameCap;
 use cdo_core::ids::ProfileId;
 use cdo_core::media;
@@ -18,7 +18,8 @@ use cdo_core::profile_switch;
 use cdo_platform::{
     HotkeyBinding, HotkeyEvent, HotkeyService, InstanceEvent, InstanceListener, MonitorWatcher,
     NativeWindowHandle, OverlayRequest, OverlayService, PlatformHandle, ProcessChoice,
-    ProcessEvent, ProcessWatcher, TrayEvent, TrayService, WindowWatcher,
+    ProcessEvent, ProcessWatcher, ShutdownEvent, ShutdownService, TrayEvent, TrayService,
+    WindowWatcher,
 };
 use cdo_ui::SettingsUi;
 use eframe::egui;
@@ -39,10 +40,63 @@ struct ProcessDialog {
     rx: Receiver<Vec<ProcessChoice>>,
 }
 
+struct SaverState {
+    latest: AppConfig,
+    saved: Option<AppConfig>,
+}
+
+/// Serializes config writes and remembers the latest in-memory snapshot so
+/// the shutdown callback can persist it synchronously from the window
+/// procedure while normal exits save the same way.
+struct ConfigSaver {
+    path: Option<PathBuf>,
+    state: Mutex<SaverState>,
+}
+
+impl ConfigSaver {
+    fn new(path: Option<PathBuf>, initial: AppConfig) -> Self {
+        Self {
+            path,
+            state: Mutex::new(SaverState {
+                latest: initial,
+                saved: None,
+            }),
+        }
+    }
+
+    fn publish(&self, config: AppConfig) {
+        match self.state.lock() {
+            Ok(mut state) => state.latest = config,
+            Err(_) => tracing::error!("config: saver state is poisoned"),
+        }
+    }
+
+    fn save(&self) {
+        let Some(path) = self.path.as_deref() else {
+            return;
+        };
+        let Ok(mut state) = self.state.lock() else {
+            tracing::error!("config: saver state is poisoned");
+            return;
+        };
+        if state.saved.as_ref() == Some(&state.latest) {
+            return;
+        }
+        match config::save(path, &state.latest) {
+            Ok(()) => state.saved = Some(state.latest.clone()),
+            Err(error) => {
+                tracing::error!(path = %path.display(), %error, "failed to save configuration");
+            }
+        }
+    }
+}
+
 /// Portable orchestration wrapper around the settings UI state.
 pub struct App {
     ui: SettingsUi,
     platform: PlatformHandle,
+    config_saver: Arc<ConfigSaver>,
+    shutdown_service: Option<Box<dyn ShutdownService>>,
     monitor_watcher: Option<Box<dyn MonitorWatcher>>,
     overlay: Option<Box<dyn OverlayService>>,
     overlay_applied: Option<OverlayRequest>,
@@ -146,10 +200,12 @@ impl App {
         }
 
         let dark_theme = config.general.theme != "light";
+        let saver_path = config_path.clone();
         let mut ui = SettingsUi::new(cc, config, config_path, monitors);
         if let Some(warning) = startup_warning {
             ui.show_info_dialog(warning);
         }
+        let config_saver = Arc::new(ConfigSaver::new(saver_path, ui.config_snapshot()));
 
         // Resolve the current foreground process once before the first overlay
         // request, so a process-bound profile with `hide_overlay` fallback does
@@ -162,6 +218,28 @@ impl App {
             let initial_exe = platform.foreground_process();
             ui.apply_startup_foreground_process(initial_exe.as_deref());
         }
+        // Refresh after the initial foreground rule may have switched the
+        // active profile before any window messages are processed.
+        config_saver.publish(ui.config_snapshot());
+
+        // Install the shutdown handler after the initial foreground rule and
+        // first snapshot are ready, and before starting the helper services.
+        let shutdown_service = if let Some(handle) = window_handle {
+            let wake_ctx = cc.egui_ctx.clone();
+            let saver = Arc::clone(&config_saver);
+            let service = platform.install_shutdown_service(
+                handle,
+                Box::new(move || wake_ctx.request_repaint()),
+                Box::new(move || saver.save()),
+            );
+            if service.is_none() && enable_overlay {
+                tracing::warn!("shutdown: could not install the session-end handler");
+            }
+            service
+        } else {
+            tracing::warn!("shutdown: main window handle unavailable; session-end saving disabled");
+            None
+        };
 
         let overlay = if enable_overlay {
             let overlay = platform.start_overlay();
@@ -245,6 +323,8 @@ impl App {
         Self {
             ui,
             platform,
+            config_saver,
+            shutdown_service,
             monitor_watcher,
             overlay,
             overlay_applied: None,
@@ -752,9 +832,36 @@ impl App {
         }
     }
 
+    fn persist_config(&self) {
+        self.config_saver.publish(self.ui.config_snapshot());
+        self.config_saver.save();
+    }
+
+    fn publish_config(&self) {
+        self.config_saver.publish(self.ui.config_snapshot());
+    }
+
+    fn process_shutdown_events(&mut self, ctx: &egui::Context) {
+        let events = match self.shutdown_service.as_ref() {
+            Some(service) => service.drain(),
+            None => return,
+        };
+        for event in events {
+            match event {
+                ShutdownEvent::SessionEnding => {
+                    tracing::info!("system shutdown: closing application");
+                    self.quit_app(ctx);
+                }
+                ShutdownEvent::ExternalClose => {
+                    tracing::info!("external close request: closing application");
+                    self.quit_app(ctx);
+                }
+            }
+        }
+    }
+
     fn quit_app(&mut self, ctx: &egui::Context) {
         self.quit_requested = true;
-        self.ui.save_config();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         ctx.request_repaint();
     }
@@ -857,14 +964,23 @@ impl eframe::App for App {
         }
 
         // The title-bar close button and Alt+F4 hide the window instead of
-        // exiting: the app exits only through Quit (hotkey or tray).
+        // exiting: the app exits only through Quit (hotkey or tray). A close
+        // request from outside the window UI (Task Manager "End task",
+        // `taskkill` without `/F`, OS shutdown) exits and saves instead.
         if ctx.input(|input| input.viewport().close_requested()) {
+            let external_close = self
+                .shutdown_service
+                .as_ref()
+                .is_some_and(|service| service.take_external_close());
             // If neither global hotkeys nor a tray icon are available, closing
             // must still exit or there would be no way to restore the app.
             let can_restore = self.tray_service.is_some()
                 || (self.hotkey_service.is_some() && self.ui.has_restorable_hotkey());
-            if self.quit_requested || !can_restore {
-                self.ui.save_config();
+            if self.quit_requested || external_close || !can_restore {
+                if external_close && !self.quit_requested {
+                    tracing::info!("external close request: saving configuration and exiting");
+                }
+                self.quit_requested = true;
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.hide_settings_window(ctx);
@@ -874,6 +990,7 @@ impl eframe::App for App {
         // Tray/instance events are handled in `logic()` because it also runs
         // while the settings window is hidden (eframe's logic-only pass).
         self.process_instance_events(ctx);
+        self.process_shutdown_events(ctx);
         self.process_tray_events(ctx);
         self.process_hotkey_events(ctx);
         self.process_process_events();
@@ -927,11 +1044,17 @@ impl eframe::App for App {
                 "frame cap changed"
             );
         }
+        self.publish_config();
+        if self.quit_requested {
+            // Persist after every handler of this pass has updated the UI, so
+            // no same-pass change is lost when the OS closes us right after.
+            self.config_saver.save();
+        }
         self.frame_cap.wait();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.ui.save_config();
+        self.persist_config();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -950,5 +1073,12 @@ impl eframe::App for App {
         self.handle_ui_requests(&ctx);
         self.sync_hotkeys();
         self.sync_tray_state();
+        self.publish_config();
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.persist_config();
     }
 }

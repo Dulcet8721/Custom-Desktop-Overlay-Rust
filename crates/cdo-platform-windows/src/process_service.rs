@@ -173,6 +173,7 @@ mod win {
     use cdo_core::profile_switch::normalize_process_name;
 
     const WM_APP_REFRESH: u32 = WM_APP + 1;
+    const WM_APP_SHUTDOWN: u32 = WM_APP + 2;
 
     struct Shared {
         wake: Arc<dyn Fn() + Send + Sync>,
@@ -228,7 +229,7 @@ mod win {
 
         pub(super) fn refresh(&self) {
             // SAFETY: PostMessageW is thread-safe and `hwnd` stays valid until
-            // Drop posts WM_CLOSE and joins the owner thread.
+            // Drop posts WM_APP_SHUTDOWN and joins the owner thread.
             unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_APP_REFRESH, WPARAM(0), LPARAM(0));
             }
@@ -240,7 +241,7 @@ mod win {
             // SAFETY: PostMessageW is thread-safe and `hwnd` belongs to the
             // thread joined below.
             unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(self.hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
             }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -463,6 +464,10 @@ mod win {
                     return LRESULT(0);
                 }
                 WM_CLOSE => {
+                    crate::shutdown_service::report_external_close();
+                    return LRESULT(0);
+                }
+                WM_APP_SHUTDOWN => {
                     // SAFETY: `hwnd` belongs to this thread.
                     unsafe {
                         let _ = DestroyWindow(hwnd);
@@ -550,7 +555,7 @@ mod win {
             // SAFETY: PostMessageW is thread-safe and `hwnd` belongs to the
             // thread joined below.
             unsafe {
-                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(self.hwnd), WM_APP_SHUTDOWN, WPARAM(0), LPARAM(0));
             }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
@@ -740,7 +745,7 @@ mod win {
             cell.borrow_mut().take();
         });
         // SAFETY: class was registered on this thread and its window is gone
-        // (WM_CLOSE destroyed it before quitting the message loop).
+        // (WM_APP_SHUTDOWN destroyed it before quitting the message loop).
         unsafe {
             let _ = UnregisterClassW(PCWSTR::from_raw(class_wide.as_ptr()), Some(instance));
         }

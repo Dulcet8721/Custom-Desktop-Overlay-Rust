@@ -12,6 +12,7 @@ mod monitor;
 mod overlay;
 mod platform;
 mod process;
+mod shutdown;
 mod stub;
 mod tray;
 
@@ -21,5 +22,6 @@ pub use monitor::{MonitorInfo, MonitorWatcher, remap_index};
 pub use overlay::{OverlayRequest, OverlayService};
 pub use platform::{NativeWindowHandle, Platform, PlatformHandle, Wake};
 pub use process::{IconRgba, ProcessChoice, ProcessEvent, ProcessWatcher, WindowWatcher};
+pub use shutdown::{ShutdownEvent, ShutdownService};
 pub use stub::StubPlatform;
 pub use tray::{TrayEvent, TrayService};

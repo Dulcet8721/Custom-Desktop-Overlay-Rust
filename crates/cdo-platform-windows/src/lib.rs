@@ -13,6 +13,7 @@ mod hotkey_service;
 mod monitors;
 mod overlay;
 mod process_service;
+mod shutdown_service;
 mod single_instance;
 mod system;
 mod tray_service;
@@ -120,6 +121,16 @@ impl Platform for WindowsPlatform {
     fn start_process_watcher(&self, wake: Wake) -> Option<Box<dyn ProcessWatcher>> {
         process_service::ProcessWatcher::start(wake)
             .map(|watcher| Box::new(watcher) as Box<dyn ProcessWatcher>)
+    }
+
+    fn install_shutdown_service(
+        &self,
+        window: cdo_platform::NativeWindowHandle,
+        wake: Wake,
+        on_termination: Box<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<dyn cdo_platform::ShutdownService>> {
+        shutdown_service::ShutdownService::install(window.raw(), wake, on_termination)
+            .map(|service| Box::new(service) as Box<dyn cdo_platform::ShutdownService>)
     }
 
     fn start_window_watcher(&self, wake: Wake) -> Option<Box<dyn WindowWatcher>> {
