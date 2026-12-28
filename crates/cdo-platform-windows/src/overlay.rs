@@ -661,20 +661,24 @@ impl GpuOverlay {
             unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNA);
             }
-            // SAFETY: `self.hwnd` is a valid window on this thread; topmost with
-            // SWP_NOACTIVATE keeps focus elsewhere while showing the overlay.
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
             self.shown = true;
+        }
+        // Re-assert topmost for every applied visible request. A game window
+        // activated or switching to fullscreen after the overlay appeared can
+        // end up above it; foreground events resend the same request so the
+        // overlay is raised back above the new foreground window.
+        // SAFETY: `self.hwnd` is a valid window on this thread; topmost with
+        // SWP_NOACTIVATE keeps focus elsewhere while showing the overlay.
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+            );
         }
         if let Some(delay) = self
             .image

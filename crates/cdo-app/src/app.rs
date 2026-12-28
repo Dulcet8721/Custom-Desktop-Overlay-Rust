@@ -100,6 +100,9 @@ pub struct App {
     monitor_watcher: Option<Box<dyn MonitorWatcher>>,
     overlay: Option<Box<dyn OverlayService>>,
     overlay_applied: Option<OverlayRequest>,
+    /// A foreground change should re-raise an already visible overlay even
+    /// when the active profile request itself did not change.
+    overlay_raise_pending: bool,
     image_dialog: Option<(ProfileId, Receiver<Option<ImageDialogOutcome>>)>,
     exe_dialog: Option<(ProfileId, Receiver<Option<PathBuf>>)>,
     process_dialog: Option<ProcessDialog>,
@@ -328,6 +331,7 @@ impl App {
             monitor_watcher,
             overlay,
             overlay_applied: None,
+            overlay_raise_pending: false,
             image_dialog: None,
             exe_dialog: None,
             process_dialog: None,
@@ -636,17 +640,22 @@ impl App {
         }
         for event in events {
             match event {
-                ProcessEvent::Foreground { exe } => self.ui.apply_foreground_process(&exe),
+                ProcessEvent::Foreground { exe } => {
+                    self.ui.apply_foreground_process(&exe);
+                    self.overlay_raise_pending = true;
+                }
             }
         }
     }
 
     fn sync_overlay(&mut self) {
         if self.overlay.is_none() {
+            self.overlay_raise_pending = false;
             return;
         }
         let request = self.ui.overlay_request();
-        if self.overlay_applied.as_ref() == Some(&request) {
+        let raise = std::mem::take(&mut self.overlay_raise_pending);
+        if !raise && self.overlay_applied.as_ref() == Some(&request) {
             return;
         }
         if let Some(overlay) = self.overlay.as_ref() {

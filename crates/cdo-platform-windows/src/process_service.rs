@@ -279,9 +279,7 @@ mod win {
         Some((exe, path))
     }
 
-    pub(super) fn foreground_process_name() -> Option<String> {
-        // SAFETY: plain query of the current foreground window.
-        let hwnd = unsafe { GetForegroundWindow() };
+    fn process_name_for_window(hwnd: HWND) -> Option<String> {
         if hwnd.0.is_null() {
             return None;
         }
@@ -297,8 +295,32 @@ mod win {
         process_info_by_pid(pid).map(|(exe, _)| exe)
     }
 
-    fn emit_current_foreground() {
-        let Some(exe) = foreground_process_name() else {
+    pub(super) fn foreground_process_name() -> Option<String> {
+        // SAFETY: plain query of the current foreground window.
+        let hwnd = unsafe { GetForegroundWindow() };
+        process_name_for_window(hwnd)
+    }
+
+    /// Resolve the process from the window that generated the foreground
+    /// event. `GetForegroundWindow` can still return the previous window (or
+    /// null) while a slow-starting game is switching display mode, so the
+    /// event's own hwnd is authoritative; fall back to the current foreground
+    /// only when that window is already gone or belongs to this process.
+    fn event_foreground_process_name(event_hwnd: HWND) -> Option<String> {
+        if let Some(exe) = process_name_for_window(event_hwnd) {
+            return Some(exe);
+        }
+        // SAFETY: plain query of the current foreground window.
+        let current = unsafe { GetForegroundWindow() };
+        if current.0 != event_hwnd.0 {
+            process_name_for_window(current)
+        } else {
+            None
+        }
+    }
+
+    fn emit_foreground_name(exe: Option<String>) {
+        let Some(exe) = exe else {
             return;
         };
         let wake = PROCESS_STATE.with(|cell| {
@@ -312,10 +334,14 @@ mod win {
         }
     }
 
+    fn emit_current_foreground() {
+        emit_foreground_name(foreground_process_name());
+    }
+
     unsafe extern "system" fn win_event_proc(
         _hook: HWINEVENTHOOK,
         event: u32,
-        _hwnd: HWND,
+        hwnd: HWND,
         id_object: i32,
         id_child: i32,
         _thread: u32,
@@ -323,7 +349,7 @@ mod win {
     ) {
         let outcome = std::panic::catch_unwind(|| {
             if event == EVENT_SYSTEM_FOREGROUND && id_object == 0 && id_child == 0 {
-                emit_current_foreground();
+                emit_foreground_name(event_foreground_process_name(hwnd));
             }
         });
         if outcome.is_err() {
